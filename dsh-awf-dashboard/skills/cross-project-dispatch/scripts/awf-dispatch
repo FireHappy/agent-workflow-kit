@@ -450,12 +450,12 @@ def check_active(target: Path, allow_active: bool) -> str:
         if current.name == "README.md":
             continue
         match = re.search(r"^## \[([A-Z]+-[0-9]+)\]\s*(.+)$",
-                          current.read_text(encoding="utf-8"), re.M)
+                          current.read_text(encoding="utf-8", errors="replace"), re.M)
         if match:
             active.append(f"{match.group(1)} {match.group(2).strip()}")
     # 旧大文件兼容：current.md 内多个 `## [ID]` 块
     for current in sorted(tasks_dir.glob("*/current.md")):
-        text = current.read_text(encoding="utf-8")
+        text = current.read_text(encoding="utf-8", errors="replace")
         for match in re.finditer(r"^## \[([A-Z]+-[0-9]+)\]\s*(.+)$", text, re.M):
             active.append(f"{match.group(1)} {match.group(2).strip()}")
     if active and not allow_active:
