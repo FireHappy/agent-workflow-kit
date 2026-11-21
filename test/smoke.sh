@@ -2576,7 +2576,8 @@ else
 fi
 # DEV-239 修复：中文长输出按字节截断会切出非法 UTF-8（OpenXR-UXR DEV-088 实测）
 ( cd "$PROJ" && "$SKILLS_BIN" verify DEV-501 --cmd "for i in \$(seq 1 20); do printf '中文输出测试数据'; done" >/dev/null 2>&1 )
-if iconv -f UTF-8 -t UTF-8 "$PROJ/agent-workflow/tasks/dev/current/DEV-501.md" >/dev/null 2>&1; then
+# 用 Python 解码判定（iconv 在非 tty 环境可能报 "Inappropriate ioctl" 误报）
+if python3 -c "open('$PROJ/agent-workflow/tasks/dev/current/DEV-501.md','rb').read().decode('utf-8')" >/dev/null 2>&1; then
   ok "DEV-239 verify 中文长摘要保持合法 UTF-8"
 else
   bad "DEV-239 verify 中文长摘要产生非法 UTF-8"

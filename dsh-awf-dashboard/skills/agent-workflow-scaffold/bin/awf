@@ -2435,9 +2435,15 @@ cmd_verify() {
   fi
   if command -v iconv >/dev/null 2>&1; then
     # iconv 对「末尾不完整字符」返回 1，但 -c 已丢弃残片、输出本身合法；
-    # 因此这里用 `|| true` 保留输出，不能因非零退出把清理结果清空。
+    # 因此用 `|| true` 保留输出。若 iconv 不可用或输出为空（某些非 tty 环境
+    # 会报 "Inappropriate ioctl"），退回「不截断的完整行」——宁可摘要长，
+    # 也绝不留非法 UTF-8。
     clean_summary="$(printf '%s' "$summary" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)"
-    if [ -n "$clean_summary" ]; then summary="$clean_summary"; fi
+    if [ -n "$clean_summary" ]; then
+      summary="$clean_summary"
+    else
+      summary="$(printf '%s\n' "$out" | tail -n 3 | tr '\n' ' ' | tr -s ' ')"
+    fi
   fi
   [ -n "$summary" ] || summary="（无输出）"
   [ -n "$note" ] && summary="$note：$summary"
