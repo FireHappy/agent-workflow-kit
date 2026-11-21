@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:3e9d98e8 -->
+<!-- awf:begin v1 digest:38584dce -->
 # agent-workflow-kit
 
 生成、安装与校验 agent 工作流框架的脚手架（任务账本 / 流程规范 / 根入口）
@@ -43,6 +43,10 @@
 - 框架与入口：`./agent-workflow/check_workflow.sh`
 - 编译：`bash -n dsh-awf-dashboard/skills/agent-workflow-scaffold/bin/awf && bash -n install.sh && bash -n test/smoke.sh && bash -n test/upgrade.sh && python3 -m py_compile dsh-awf-dashboard/skills/cross-project-dispatch/scripts/awf-dispatch`
 - 测试：`bash test/smoke.sh`
+- 可执行校验（Script 节点，DEV-239）：`~/.agents/skills/agent-workflow-scaffold/bin/awf verify [<ID>]`
+  —— 落 `### Verification` 记录；**状态=review 必须有 PASS 记录，否则 check 失败**
+- 审批收件箱（DEV-239）：`~/.agents/skills/agent-workflow-scaffold/bin/awf inbox [--json]`
+  —— 汇总 review/verify/handoff/blocked，等人类拍板的 gate 一处可见
 
 ## 并行
 

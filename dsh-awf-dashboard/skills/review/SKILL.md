@@ -33,6 +33,23 @@ whenToUse: 开发任务完成待审、需对实现独立复核、或需 review �
 - 任意 `debug` 修复在归档前（改动涉及共享代码时）
 - 用户明确要求审查开发任务
 
+## Step 0：取待审清单（审批收件箱）
+
+```sh
+~/.agents/skills/agent-workflow-scaffold/bin/awf inbox
+```
+
+`review` / `verify` / `handoff` / `blocked` 都是等人拍板的 gate，一次看全，
+不必翻遍各会话找"哪个任务在等我"。`--json` 供程序消费。
+
+进入复核前先确认该任务已有 `### Verification` 记录且最近一条为 `PASS`：
+
+```sh
+~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>   # 复核者独立重跑，不要只看实现者自述
+```
+
+判定：**通过 → 归档（done）**；**需修改 → 状态改回 `active` 并写明 findings**。
+
 ---
 
 ## Step 1：确认范围

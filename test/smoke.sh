@@ -2506,6 +2506,10 @@ cat > "$PROJ/agent-workflow/tasks/dev/current/DEV-103.md" <<'EOF'
 
 ### 下一步
 x
+
+### Verification
+- 2026-01-01 00:00 · PASS · exit=0 · 命令：true
+  - 摘要：（DEV-239 用例桩：review 状态需有通过的校验记录）
 EOF
 ( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
 grep -q '| dev | DEV-103 | P1 | review | t3 | 正文含迁移字样 |' "$PROJ/agent-workflow/tasks/status.md" \
@@ -2513,6 +2517,64 @@ grep -q '| dev | DEV-103 | P1 | review | t3 | 正文含迁移字样 |' "$PROJ/ag
   || bad "F3+ 状态列被正文污染：$(grep 'DEV-103' "$PROJ/agent-workflow/tasks/status.md")"
 ( cd "$PROJ" && ./agent-workflow/check_workflow.sh >/dev/null ) && ok "F3+ 正文引用迁移字样时 check 通过" || bad "F3+ 正文引用迁移字样时 check 失败"
 rm -f "$PROJ/agent-workflow/tasks/dev/current/DEV-001.md" "$PROJ/agent-workflow/tasks/dev/current/DEV-103.md"
+( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
+
+# 15.3 DEV-239：Script 校验节点（awf verify 落记录 + review 门禁）与审批箱（awf inbox）
+cat > "$PROJ/agent-workflow/tasks/dev/current/DEV-501.md" <<'EOF'
+## [DEV-501] 校验节点测试
+
+| 字段 | 内容 |
+|------|------|
+| 优先级 | P1 |
+| 状态 | review |
+| Owner | t9 |
+
+### 目标
+x
+
+### 下一步
+x
+EOF
+( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
+if ( cd "$PROJ" && ./agent-workflow/check_workflow.sh >/dev/null 2>&1 ); then
+  bad "DEV-239 review 缺校验记录仍通过 check"
+else
+  ok "DEV-239 review 缺校验记录被 check 拦截"
+fi
+if ( cd "$PROJ" && "$SKILLS_BIN" verify DEV-501 --cmd "false" >/dev/null 2>&1 ); then
+  bad "DEV-239 verify 失败命令退出 0"
+else
+  ok "DEV-239 verify 失败命令退出非零"
+fi
+grep -q '· FAIL · exit=1' "$PROJ/agent-workflow/tasks/dev/current/DEV-501.md" \
+  && ok "DEV-239 verify 写入 FAIL 记录" || bad "DEV-239 verify 未写入 FAIL 记录"
+( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
+if ( cd "$PROJ" && ./agent-workflow/check_workflow.sh >/dev/null 2>&1 ); then
+  bad "DEV-239 review 有 FAIL 记录仍通过 check"
+else
+  ok "DEV-239 review 有 FAIL 记录被 check 拦截"
+fi
+( cd "$PROJ" && "$SKILLS_BIN" verify DEV-501 --cmd "true" >/dev/null 2>&1 ) \
+  && ok "DEV-239 verify 成功命令退出 0" || bad "DEV-239 verify 成功命令退出非零"
+grep -q '· PASS · exit=0' "$PROJ/agent-workflow/tasks/dev/current/DEV-501.md" \
+  && ok "DEV-239 verify 写入 PASS 记录" || bad "DEV-239 verify 未写入 PASS 记录"
+grep -q '· verify ·' "$PROJ/agent-workflow/tasks/dev/current/DEV-501.md" \
+  && ok "DEV-239 verify 同步 Execution Log" || bad "DEV-239 verify 未同步 Execution Log"
+( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
+( cd "$PROJ" && ./agent-workflow/check_workflow.sh >/dev/null 2>&1 ) \
+  && ok "DEV-239 review 有 PASS 记录后 check 通过" || bad "DEV-239 review 有 PASS 记录仍 check 失败"
+( cd "$PROJ" && "$SKILLS_BIN" inbox ) | grep -q 'DEV-501' \
+  && ok "DEV-239 inbox 列出待拍板任务" || bad "DEV-239 inbox 未列出待拍板任务"
+( cd "$PROJ" && "$SKILLS_BIN" inbox --json ) | grep -q '"id":"DEV-501"' \
+  && ok "DEV-239 inbox --json 输出任务 ID" || bad "DEV-239 inbox --json 缺少任务 ID"
+grep -q '## 等人拍板' "$PROJ/agent-workflow/tasks/status.md" \
+  && ok "DEV-239 status.md 含等人拍板区块" || bad "DEV-239 status.md 缺等人拍板区块"
+if ( cd "$PROJ" && "$SKILLS_BIN" verify DEV-999 --cmd "true" >/dev/null 2>&1 ); then
+  bad "DEV-239 verify 对不存在任务退出 0"
+else
+  ok "DEV-239 verify 对不存在任务非零退出"
+fi
+rm -f "$PROJ/agent-workflow/tasks/dev/current/DEV-501.md"
 ( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
 
 # 16. F4：team-flow 文档 approval 语义统一为 automatic（无 staged 审批残留）

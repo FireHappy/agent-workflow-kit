@@ -103,19 +103,23 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
 
 ## Step 4：验证（强制）
 
-按 `../project.yaml` 的 `compile` / `test` 执行：
+用 **Script 校验节点**跑，而不是靠记忆敲命令：
 
 ```sh
-# 示例：命令来自 project.yaml，不要照抄
-# <compile>
-# <test>
+# 不指定 ID 时仅在 current/ 恰有一个任务时推断
+~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>
 ```
+
+- 取命令：任务块 `| 验证 | <命令> |` 字段优先，未声明则回退 `project.yaml` 的 `compile` + `test`
+- 结果落 `### Verification` 记录（时间 · PASS|FAIL · exit · 命令 · 摘要），并同步一条 `verify` 类型 Execution Log
+- **PASS 退出 0，FAIL 非零**；`--dry-run` 先看要跑什么，`--cmd` 可临时指定
+- 状态进 `review` 前必须有最近一条 PASS 记录，否则 `awf check` 失败
 
 要求：
 
 - 写完代码立即验证，不能等到 review 阶段
 - 每个开发任务至少有一条可重复的验证方式（测试、编译、最小复现）
-- 命令不可用时，在任务块写 `验证阻塞：<原因>`，状态改 `blocked`
+- 命令不可用时，在任务块写 `验证阻塞：<原因>`，状态改 `blocked`（不要伪造 PASS）
 - 通过后状态改 `review`
 
 ---

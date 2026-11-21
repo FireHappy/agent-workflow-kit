@@ -141,6 +141,19 @@ awf — agent workflow framework
       只增不改；文档无该节时自动补。ID 缺省时仅在恰有一个进行中任务时推断。
       已归档（done/）任务拒绝追加。`awf log --help` 看完整用法。
 
+  awf verify [<ID>] [--dry-run] [--cmd 命令] [--note 说明]
+      可执行校验（Script 节点，确定性、无 AI）：按任务块 `验证` 字段执行；
+      未声明则回退 project.yaml 的 compile + test。结果追加 `### Verification`
+      记录（时间 / PASS|FAIL / exit 码 / 命令 / 摘要）并同步一条 Execution Log。
+      PASS 退出 0，FAIL 非零。状态=review 的任务必须先有一条 PASS 记录，
+      否则 awf check 报 FAIL（把「人记得跑验证」变成流程里的一步）。
+
+  awf inbox [--json]
+      审批收件箱（Needs review）：汇总 tasks/*/current 中所有等人拍板的
+      gate —— review（待复核）/ verify（待验收）/ handoff（待接手）/
+      blocked（待解阻），按状态分组列出 ID / 优先级 / Owner / 最近更新 / 下一步。
+      只读，不改账本；--json 输出结构化数组供程序消费。
+
   awf validate
       只读一致性体检（绝不修改文件）：任务文件标题/字段表格式、必填字段、
       状态枚举 todo/active/blocked/review/verify/handoff/done、归档完成日期、
@@ -977,6 +990,17 @@ check_current_file() {
         bad++
       }
       else printf "ok    %s [%s] 字段完整\n", wf, id
+      # DEV-239：Script 节点门禁——review 状态必须已有通过的校验记录
+      if (m == "current" && st_v == "review" && ver != "PASS") {
+        if (ver == "FAIL") {
+          printf "FAIL  %s [%s] 状态=review 但最近一次校验 FAIL（Script 节点）\n", wf, id
+          printf "      → 修复：修好后重跑 awf verify %s，确认 PASS 再复审\n", id
+        } else {
+          printf "FAIL  %s [%s] 状态=review 但缺少通过的校验记录（Script 节点）\n", wf, id
+          printf "      → 修复：运行 awf verify %s 记录校验结果（PASS 后再复审）\n", id
+        }
+        bad++
+      }
       id = ""
     }
     incomment { if ($0 ~ /-->/) incomment = 0; next }
@@ -992,10 +1016,15 @@ check_current_file() {
         id = ""
         next
       }
-      st = 0; ow = 0; nx = 0; st_v = ""; st_en = 0
+      st = 0; ow = 0; nx = 0; st_v = ""; st_en = 0; inverif = 0; ver = ""
       next
     }
     /^### *下一步/ { if (id != "") nx = 1 }
+    # DEV-239：收集 `### Verification` 节里最近一条结论（PASS / FAIL）
+    /^### *Verification/ || /^### *校验/ { inverif = 1; next }
+    inverif && /^### / { inverif = 0 }
+    inverif && /· PASS ·/ { ver = "PASS" }
+    inverif && /· FAIL ·/ { ver = "FAIL" }
     m == "done" && id == "" && $0 ~ /^\|/ {
       if ($0 ~ /^\|[ \t]*-/ || $0 ~ /^\| *任务ID/) next
       rid = trim($2)
@@ -1048,6 +1077,27 @@ status_build_block() {
       printf '%s' "$cur_rows" >> "$block"
     else
       printf '## 当前进行中\n\n（无）\n' >> "$block"
+    fi
+    printf '\n' >> "$block"
+
+    # DEV-239：审批收件箱——等人拍板的 gate 单独成段（与 awf inbox 同口径）
+    local gate_rows=""
+    for type in dev debug docs; do
+      while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        id="$(task_id "$f")"; [ -n "$id" ] || continue
+        st="$(task_field "$f" 状态)"
+        case "$st" in review|verify|handoff|blocked) ;; *) continue ;; esac
+        pri="$(task_field "$f" 优先级)"; own="$(task_field "$f" Owner)"
+        gate_rows="$gate_rows| $type | $id | ${pri:-P1} | $st | ${own:-?} | $(task_title "$f") |"$'\n'
+      done < <(ledger_task_files "$type" "current")
+    done
+    if [ -n "$gate_rows" ]; then
+      printf '## 等人拍板\n\n| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |\n' >> "$block"
+      printf '|--------|--------|--------|------|-------|------|\n' >> "$block"
+      printf '%s' "$gate_rows" >> "$block"
+    else
+      printf '## 等人拍板\n\n（无）\n' >> "$block"
     fi
     printf '\n' >> "$block"
 
@@ -2284,6 +2334,253 @@ cmd_log() {
   say "已追加 $id 执行记录：$entry"
 }
 
+# ---------------------------------------------------------------- verify（DEV-239：Script 节点，确定性校验）
+
+verify_usage() {
+  cat <<'EOF'
+用法：awf verify [<ID>] [--dry-run] [--cmd 命令] [--note 说明]
+
+可执行校验（Script 节点，确定性、无 AI）：
+  1. 取命令：--cmd > 任务块 `| 验证 | <命令> |` 字段 > project.yaml 的 compile + test；
+  2. 在项目根执行，捕获退出码与输出摘要；
+  3. 追加 `### Verification` 记录（时间 · PASS|FAIL · exit · 命令 · 摘要），
+     并同步一条 Execution Log（type=verify）；
+  4. PASS 退出 0，FAIL 退出 1。
+
+<ID> 省略时仅在 tasks/*/current/ 恰有一个任务时推断。
+--dry-run  只打印将执行的命令，不执行、不落记录。
+
+约束：状态=review 的任务必须已有一条 PASS 记录，否则 awf check 报 FAIL
+（把「人记得跑验证」变成流程里固定的一步）。
+EOF
+}
+
+# 读 project.yaml 扁平键值（yaml_get 的别名，便于本文件内统一调用）
+cmd_verify() {
+  local id="" dry=0 cmd_override="" note=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) dry=1; shift ;;
+      --cmd)     [ $# -ge 2 ] || die "--cmd 缺少值"; cmd_override="$2"; shift 2 ;;
+      --cmd=*)   cmd_override="${1#*=}"; shift ;;
+      --note)    [ $# -ge 2 ] || die "--note 缺少值"; note="$2"; shift 2 ;;
+      --note=*)  note="${1#*=}"; shift ;;
+      -h|--help) verify_usage; return 0 ;;
+      -*) die "未知参数：$1（用法：awf verify [<ID>] [--dry-run] [--cmd 命令]）" ;;
+      *) id="$1"; shift ;;
+    esac
+  done
+
+  local root
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+
+  if [ -z "$id" ]; then
+    local auto
+    auto="$(log_current_task)" || die "存在多个进行中任务，无法推断；请显式指定 ID（如 awf verify DEV-216）"
+    [ -n "$auto" ] || die "没有进行中任务可推断；请显式指定 ID（如 awf verify DEV-216）"
+    id="$(basename "$auto" .md)"
+  fi
+  printf '%s' "$id" | grep -Eq '^[A-Z]+-[0-9]+$' || die "任务 ID 非法：${id}（应为 类型-数字，如 DEV-216）"
+
+  local f
+  f="$(log_find_task "$id")" || die "未找到任务 ${id}（已查 tasks/{dev,debug,docs}/{todo,current,done}/$id.md）"
+  case "$f" in
+    */done/*) die "任务 $id 已归档（${f}）；归档任务只读，不追加校验记录" ;;
+  esac
+
+  # 1) 取命令：--cmd > 任务块 `验证` 字段 > project.yaml compile + test
+  local vc comp testc cmd=""
+  if [ -n "$cmd_override" ]; then
+    cmd="$cmd_override"
+  else
+    vc="$(task_field "$f" 验证)"
+    if [ -n "$vc" ]; then
+      cmd="$vc"
+    else
+      comp="$(yaml_get compile agent-workflow/project.yaml)"
+      testc="$(yaml_get test agent-workflow/project.yaml)"
+      # 入口里的「（未配置…）」占位不是命令
+      case "$comp" in *未配置*) comp="" ;; esac
+      case "$testc" in *未配置*) testc="" ;; esac
+      if [ -n "$comp" ] && [ -n "$testc" ]; then
+        cmd="$comp && $testc"
+      elif [ -n "$testc" ]; then
+        cmd="$testc"
+      elif [ -n "$comp" ]; then
+        cmd="$comp"
+      fi
+    fi
+  fi
+  [ -n "$cmd" ] || die "无可执行校验命令：请在任务块声明 \`| 验证 | <命令> |\` 或配置 project.yaml 的 compile/test"
+
+  if [ "$dry" -eq 1 ]; then
+    say "将执行（$id）：$cmd"
+    return 0
+  fi
+
+  # 2) 执行
+  say "执行校验（$id）：$cmd"
+  local out rc=0
+  out="$(bash -c "$cmd" 2>&1)" || rc=$?
+
+  local verdict summary
+  if [ "$rc" -eq 0 ]; then verdict="PASS"; else verdict="FAIL"; fi
+  summary="$(printf '%s\n' "$out" | tail -n 6 | tr '\n' ' ' | tr -s ' ' | cut -c1-300)"
+  [ -n "$summary" ] || summary="（无输出）"
+  [ -n "$note" ] && summary="$note：$summary"
+
+  # 3) 追加 `### Verification` 记录：优先插到已有该节末尾；
+  #    否则插到 `### Execution Log` 之前；都没有则文末补节。
+  local entry tmp
+  entry="- $(now) · ${verdict} · exit=${rc} · 命令：${cmd}"$'\n'"  - 摘要：${summary}"
+  tmp="$f.awf-verify.tmp"
+  if ! ENTRY="$entry" awfk '
+    function flush_entry() { if (!done) { print ENVIRON["ENTRY"]; done = 1 } }
+    index($0, "### Verification") == 1 || index($0, "### 校验") == 1 {
+      print; insec = 1; foundver = 1; next
+    }
+    insec && index($0, "### ") == 1 { flush_entry(); insec = 0; print; next }
+    insec { print; next }
+    (index($0, "### Execution Log") == 1 || index($0, "### 执行记录") == 1) {
+      if (!foundver) { print "### Verification"; print ENVIRON["ENTRY"]; print ""; foundver = 1 }
+      print; next
+    }
+    { print }
+    END {
+      if (!foundver) { print ""; print "### Verification"; print ENVIRON["ENTRY"] }
+      else flush_entry()
+    }
+  ' "$f" > "$tmp"; then
+    rm -f "$tmp"
+    die "追加校验记录失败：$f"
+  fi
+  mv "$tmp" "$f"
+
+  # 4) 同步一条 Execution Log（改正文必配 log；verify 是机器动作，自动补）
+  local log_note="校验 ${verdict}（exit=${rc}）：${cmd}"
+  [ -n "$note" ] && log_note="${log_note} — ${note}"
+  "$0" log "$id" --note "$log_note" --type verify >/dev/null 2>&1 || \
+    say "提示：校验记录已写入，但 Execution Log 同步失败（可手动 awf log ${id} --note \"校验 ${verdict}\" --type verify）"
+
+  say ""
+  say "校验结果：${verdict}（exit=${rc}）"
+  say "记录：$f"
+  [ "$rc" -eq 0 ] || say "下一步：修复后重跑 awf verify ${id}；review 前必须有 PASS 记录"
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- inbox（DEV-239：Needs review 审批箱）
+
+inbox_usage() {
+  cat <<'EOF'
+用法：awf inbox [--json]
+
+审批收件箱（Needs review）：汇总 tasks/*/current 中所有等人拍板的 gate——
+  review   待复核/待审批
+  verify   待验收
+  handoff  待接手
+  blocked  待解阻（需人决策解除）
+
+只读，不改账本。--json 输出结构化数组（type/id/status/priority/owner/updated/next/title）
+供程序消费（如看板、跨项目派发、外部编排平台）。
+
+审批动作仍由人触发：通过→归档（done），退回→状态改 active 并写明理由。
+EOF
+}
+
+# 读 `### 下一步` 小节首个非空行（压成单行）
+task_next() {
+  awfk '
+    index($0, "### ") == 1 { insec = ($0 ~ /^### *下一步/); next }
+    insec && NF { print; exit }
+  ' "$1"
+}
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r' '  '
+}
+
+cmd_inbox() {
+  local json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      -h|--help) inbox_usage; return 0 ;;
+      *) die "未知参数：$1（用法：awf inbox [--json]）" ;;
+    esac
+  done
+
+  local root
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+
+  local type f id st pri own upd nxt title rows="" count=0
+  for type in dev debug docs; do
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      id="$(task_id "$f")"; [ -n "$id" ] || continue
+      st="$(task_field "$f" 状态)"
+      case "$st" in review|verify|handoff|blocked) ;; *) continue ;; esac
+      pri="$(task_field "$f" 优先级)"
+      own="$(task_field "$f" Owner)"
+      upd="$(task_field "$f" 最近更新)"
+      nxt="$(task_next "$f")"
+      title="$(task_title "$f")"
+      rows="$rows$type|$id|$st|${pri:-P1}|${own:-?}|${upd:-}|${nxt:-}|$title"$'\n'
+      count=$((count + 1))
+    done < <(ledger_task_files "$type" "current")
+  done
+
+  if [ "$json" -eq 1 ]; then
+    printf '{\n  "count": %s,\n  "items": [' "$count"
+    local first=1 line
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      local t i s p o u n ti
+      IFS='|' read -r t i s p o u n ti <<< "$line"
+      [ "$first" -eq 1 ] || printf ','
+      first=0
+      printf '\n    {"type":"%s","id":"%s","status":"%s","priority":"%s","owner":"%s","updated":"%s","next":"%s","title":"%s"}' \
+        "$(json_escape "$t")" "$(json_escape "$i")" "$(json_escape "$s")" "$(json_escape "$p")" \
+        "$(json_escape "$o")" "$(json_escape "$u")" "$(json_escape "$n")" "$(json_escape "$ti")"
+    done <<< "$rows"
+    [ "$count" -eq 0 ] || printf '\n  '
+    printf ']\n}\n'
+    return 0
+  fi
+
+  say "审批收件箱（Needs review）"
+  say ""
+  if [ "$count" -eq 0 ]; then
+    say "（无待拍板项：没有 review / verify / handoff / blocked 任务）"
+    return 0
+  fi
+
+  local group gname gdesc
+  for group in review verify handoff blocked; do
+    case "$group" in
+      review)  gname="待复核（review）" ;;
+      verify)  gname="待验收（verify）" ;;
+      handoff) gname="待接手（handoff）" ;;
+      blocked) gname="待解阻（blocked）" ;;
+    esac
+    local grp
+    grp="$(printf '%s' "$rows" | awfk -F'|' -v g="$group" '$3 == g')"
+    [ -n "$grp" ] || continue
+    say "## $gname"
+    printf '%-6s %-14s %-5s %-12s %-12s %s\n' "工作流" "任务ID" "优先级" "Owner" "最近更新" "下一步 / 任务"
+    printf '%s' "$grp" | awk -F'|' '{
+      nxt = ($7 == "" ? "—" : $7)
+      printf "%-6s %-14s %-5s %-12s %-12s %s\n", $1, $2, $4, $5, $6, nxt
+      printf "       └ %s\n", $8
+    }'
+    say ""
+  done
+  say "共 ${count} 项待人工拍板。通过→归档（done）；退回→状态改 active 并写明理由。"
+  return 0
+}
+
 # ---------------------------------------------------------------- validate（DEV-216：只读一致性体检）
 
 validate_usage() {
@@ -2471,6 +2768,8 @@ main() {
     check)     cmd_check "$@" ;;
     status)    cmd_status ;;
     log)       cmd_log "$@" ;;
+    verify)    cmd_verify "$@" ;;
+    inbox)     cmd_inbox "$@" ;;
     validate)  cmd_validate "$@" ;;
     register)  cmd_register ;;
     projects)  cmd_projects ;;
@@ -2480,7 +2779,7 @@ main() {
     upgrade)     cmd_upgrade "$@" ;;
     install-hooks) cmd_install_hooks "$@" ;;
     ""|-h|--help|help) usage ;;
-    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / validate / register / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
+    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / verify / inbox / validate / register / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
   esac
 }
 

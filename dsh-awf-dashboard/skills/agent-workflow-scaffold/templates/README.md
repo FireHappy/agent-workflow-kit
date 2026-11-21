@@ -109,6 +109,35 @@
 `- 时间 · 类型 · @谁 · 说明`，由 `awf log <ID> --note "说明"` 追加（只增不改，
 无该节自动补）；不要手改该节，避免脚本追加与人工编辑互相覆盖。
 
+### Verification（Script 节点，DEV-239）
+
+确定性校验不是"记得就跑"，而是流程里固定的一步。`awf verify <ID>` 会：
+
+1. 取命令：任务块 `| 验证 | <命令> |` 字段优先，未声明则回退 `project.yaml` 的 `compile` + `test`；
+2. 在项目根执行，捕获退出码与输出摘要；
+3. 追加 `### Verification` 记录（只增不改）：
+   `- 时间 · PASS|FAIL · exit 码 · 命令：<命令>` + 摘要行；
+4. 同步一条 `verify` 类型的 Execution Log。
+
+**门禁**：状态为 `review` 的任务必须已有最近一条 `PASS` 记录，否则 `awf check` 失败。
+这样复核建立在可重放的证据上，而不是"应该跑过了"的推测。
+
+### 审批收件箱（Needs review，DEV-239）
+
+`awf inbox` 汇总 `tasks/*/current/` 中所有等人拍板的 gate，只读、不改账本：
+
+| 状态 | 含义 |
+|------|------|
+| `review` | 待复核 / 待审批 |
+| `verify` | 待验收 |
+| `handoff` | 待接手 |
+| `blocked` | 待解阻（需人决策解除） |
+
+`--json` 输出 `{count, items:[{type,id,status,priority,owner,updated,next,title}]}`，
+供看板、跨项目派发或外部编排平台消费。`tasks/status.md` 同步生成「等人拍板」区块。
+
+审批动作仍由人触发：**通过 → 归档（done）**；**退回 → 状态改 `active` 并写明理由**。
+
 ---
 
 ## 状态流转
@@ -123,6 +152,7 @@
 4. 子流程必须保留来源任务
 5. 任务完成时由 `awf status` 刷新 `tasks/status.md`
 6. 归档前必须通过 `./check_workflow.sh`
+7. 进入 `review` 前必须 `awf verify <ID>` 至少一次 PASS（Script 节点门禁）
 
 ---
 
@@ -164,7 +194,9 @@
 
 ```sh
 ~/.agents/skills/agent-workflow-scaffold/bin/awf status       # 从 tasks/ 生成 status.md
-~/.agents/skills/agent-workflow-scaffold/bin/awf check        # 校验框架、入口新鲜度、任务字段
+~/.agents/skills/agent-workflow-scaffold/bin/awf check        # 校验框架、入口新鲜度、任务字段、review 校验门禁
+~/.agents/skills/agent-workflow-scaffold/bin/awf verify [<ID>] # 执行校验并落 Verification 记录（PASS 退出 0）
+~/.agents/skills/agent-workflow-scaffold/bin/awf inbox [--json] # 审批收件箱：review/verify/handoff/blocked
 ~/.agents/skills/agent-workflow-scaffold/bin/awf bootstrap    # 按 project.yaml 重建 AGENTS.md 区块
 ./agent-workflow/check_workflow.sh    # 等价于 awf check
 ```
