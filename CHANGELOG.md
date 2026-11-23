@@ -1,8 +1,27 @@
-## [Unreleased]
+## [1.9.2] - 2026-11-21
+
+### Fixed
+- **encoding 兜底（1.9.2）**：`iconv` 不可用时退回完整行，杜绝 `awf verify` 摘要截断产生的非法 UTF-8；`test/smoke.sh` 的编码检测改用 python3。
+
+## [1.9.1] - 2026-11-21
+
+### Fixed
+- **verify 摘要 UTF-8 截断 + 变量边界 + dispatch 编码容错（1.9.1）**：`awf verify` 中文摘要按字符边界截断（不再切出半个汉字）；变量边界写法收紧；`awf-dispatch` 编码容错。
+
+## [1.9.0] - 2026-11-21
+
+### Added
+- **Script 校验节点 + Needs review 审批收件箱（DEV-239）**：`awf verify` 可落 `### Verification` 记录（状态=review 必须有 PASS 记录，否则 check 失败）；新增 `awf inbox` 汇总 review/verify/handoff/blocked 等待人类拍板的 gate。
 
 ### Changed
-- **骨架 1.5.2**：AGENTS 模板补充「本地个性化技能」按项目定制的说明（同一全局技能在不同项目的本地定制以各自代码为准，框架只约定目录/命名/优先级）。骨架版本 1.5.1 → 1.5.2，各项目 `awf upgrade` 后模板与 kit 一致（账本/记忆/本地技能保留）。
-- **骨架 1.5.1（DEV-237 收尾）**：项目模板与规范不再引用 `tools/`（收尾沉淀改为项目本地技能 `agent-workflow/skills/<name>/`）；AGENTS 入口里的状态命令路径由已失效的 `~/.dsh/skills/agent-workflow-scaffold/bin/awf status` 改为 `~/.agents/skills/...`。骨架版本 1.5.0 → 1.5.1，各项目 `awf upgrade` 后模板/入口与本 kit 一致（账本/记忆/本地技能保留）。
+- **骨架 1.6.0**：模板与账本契约随 DEV-239 升级，存量项目需 `awf upgrade` 迁移。
+- **骨架 1.5.2**：AGENTS 模板补充「本地个性化技能」按项目定制的说明（同一全局技能在不同项目的本地定制以各自代码为准，框架只约定目录/命名/优先级）。
+- **骨架 1.5.1（DEV-237 收尾）**：项目模板与规范不再引用 `tools/`（收尾沉淀改为项目本地技能 `agent-workflow/skills/<name>/`）；AGENTS 入口里的状态命令路径由已失效的 `~/.dsh/skills/agent-workflow-scaffold/bin/awf status` 改为 `~/.agents/skills/...`。
+
+## [1.8.2] - 2026-11-16
+
+### Fixed
+- **看板误报工作流可升级（DEBUG-004）**：技能实体路径迁移（`~/.dsh/skills` → `$AGENTS_HOME/skills`）+ kit 回退错层 + 判定守卫，修复看板把已最新项目误报为可升级。
 
 ## [1.8.1] - 2026-11-13
 
