@@ -70,6 +70,51 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
 
 ---
 
+## Step 0：开工环境（工作树 · 设备锁 · 任务分支，强制）
+
+### 0.1 一任务一工作树（跨仓库也一样）
+
+同一个仓库可能同时有多个任务在跑（别的会话、别的 agent、另一条分支的重构），**禁止直接在主检出上切分支干活**。开工先做三件事：
+
+1. `git -C <repo> worktree list` + `git -C <repo> branch --show-current`：确认主检出当前分支、有没有人占着同一个目录；
+2. 任务涉及的**每个仓库**各建一个工作树 + 分支：
+
+   ```sh
+   git -C <repo> worktree add ../<repo>.worktrees/<task-slug> -b feat/<task-slug>
+   ```
+
+   - 工作树目录 `<repo>.worktrees/<task-slug>` 与分支 `feat/<task-slug>` 同名；
+   - 跨仓库任务（如 MRC server + Unity SDK + 示例工程）= 多个工作树，不要在一个仓库改完再拷文件；
+   - 开工前先看 `git worktree list`，别人占着的检出不要动、不要 `git switch`；
+3. 主检出保持干净：只做收尾（合并、打 tag、刷新账本），不承载并行开发。
+
+收尾：合并/归档后 `git worktree remove <path>`，别把工作树当长期目录。破坏性操作（reset/rebase/tag 移动）前先留保险分支 `backup/<task>-<date>`。
+
+### 0.2 验证设备加锁（单机串行，强制）
+
+开发可以并行，**验证机只有一台**。任何真机验证（装包、跑测试、抓日志、录音录屏）前必须持锁：
+
+```sh
+~/.agents/skills/dev/scripts/device-lock.sh acquire station3 --task DEV-xxx --ttl 1800
+~/.agents/skills/dev/scripts/device-lock.sh renew station3 --ttl 1800   # 长任务续租
+~/.agents/skills/dev/scripts/device-lock.sh release station3            # 结束必释放
+~/.agents/skills/dev/scripts/device-lock.sh status                      # 看谁在占
+```
+
+- 抢不到就 `wait`，或先做不需要设备的活（改代码、补单测、写文档）；**不要抢设备、不要并行装包**——会互相打断、产生假失败；
+- 锁里记录 owner / 任务号 / 过期时间；过期锁（进程崩溃没释放）会被下次 acquire 自动回收，不手删别人的锁；
+- 设备名用稳定逻辑名（`station3`），不要用 IP 当名字。
+
+### 0.3 完成后先存分支，等提醒再合并（强制）
+
+工作树里做完、验证通过后：
+
+1. 提交到任务分支：`git add -A && git commit -m "<type>(<scope>): <说明>"`；
+2. **不合并 main、不 push、不打 tag**；回报用户：分支名 + 提交号 + 验证结果；
+3. 等用户明确说「合吧」再合并（回主检出 `git merge --ff-only`，或按需 `--no-ff`），合并后 `awf status` → `check_workflow.sh` → 本地 commit。
+
+---
+
 ## Step 1：认领
 
 1. 从 `../tasks/dev/todo/`（todo/README.md 检索）或用户指令确认任务，分配唯一 `DEV-xxx`（**用户点名才建新任务**，见「人类授权纪律」）
@@ -157,6 +202,9 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
 
 ## 自检清单
 
+- [ ] 开工前 `git worktree list` 检查占用；每个涉及仓库一个工作树 + `feat/<task-slug>` 分支（不在主检出切分支）
+- [ ] 真机验证前 `device-lock.sh acquire <device>`，结束 `release`；抢不到先做无设备的活
+- [ ] 开发完成先提交到任务分支、回报分支/提交号，**等用户提醒再合并**（不擅自 push / 合并）
 - [ ] 按状态机推进，每步更新任务块「状态 / 最近更新 / 下一步」
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
@@ -170,6 +218,7 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
 - 手改 `### Execution Log`：该节只由 `awf log` 追加，历史行不改写
 - 不主动建任务；「删除」只认用户原话 + 二次确认；暂停 / 取消 / 结案不互相替代，含糊先反问
 - 不自动 push、不改写历史
+- 不在主检出上切分支做并行开发；不跳过设备锁直接装包/验证；开发完成后不自行合并 main
 
 ## 无技能环境兜底
 
