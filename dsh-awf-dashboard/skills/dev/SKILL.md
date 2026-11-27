@@ -84,6 +84,7 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
    ```
 
    - 工作树目录 `<repo>.worktrees/<task-slug>` 与分支 `feat/<task-slug>` 同名；
+   - 分支已存在（任务续跑 / 从别处接手）时别加 `-b`，直接 `git -C <repo> worktree add <path> <branch>`；
    - 跨仓库任务（如 MRC server + Unity SDK + 示例工程）= 多个工作树，不要在一个仓库改完再拷文件；
    - 开工前先看 `git worktree list`，别人占着的检出不要动、不要 `git switch`；
 3. 主检出保持干净：只做收尾（合并、打 tag、刷新账本），不承载并行开发。
@@ -95,23 +96,31 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
 开发可以并行，**验证机只有一台**。任何真机验证（装包、跑测试、抓日志、录音录屏）前必须持锁：
 
 ```sh
-~/.agents/skills/dev/scripts/device-lock.sh acquire station3 --task DEV-xxx --ttl 1800
-~/.agents/skills/dev/scripts/device-lock.sh renew station3 --ttl 1800   # 长任务续租
-~/.agents/skills/dev/scripts/device-lock.sh release station3            # 结束必释放
-~/.agents/skills/dev/scripts/device-lock.sh status                      # 看谁在占
+LOCK=~/.agents/skills/dev/scripts/device-lock.sh   # 软链到 kit 源目录，改源即生效
+$LOCK status                                       # 看谁在占（0 FREE / 1 STALE / 2 LOCKED）
+$LOCK acquire station3 --task DEV-xxx --ttl 1800   # 抢锁
+$LOCK renew station3 --ttl 1800                    # 长任务续租（过期锁拒绝续租）
+$LOCK release station3                             # 结束必释放
+$LOCK wait station3 --timeout 1800 --task DEV-xxx  # 抢不到就等，或先做不需要设备的活
+$LOCK selftest                                     # 自检 14 项（临时 DSH_HOME，不碰真实锁）
 ```
 
+- **退出码**：`0` 成功（acquire 拿到 / status FREE）；`1` 参数或环境错误（含 status=STALE）；`2` 被占用（status=LOCKED / acquire 抢不到 / wait 超时）——脚本里直接判 rc，别解析中文输出；
+- 锁目录 `${DSH_HOME:-$HOME/.dsh}/locks`；每个锁目录里的 `meta` 记录 owner / host / task / note / since / expires；TTL 默认 1800s（`DEVICE_LOCK_TTL` 覆盖），`wait` 轮询间隔默认 15s（`DEVICE_LOCK_POLL` 覆盖）；
 - 抢不到就 `wait`，或先做不需要设备的活（改代码、补单测、写文档）；**不要抢设备、不要并行装包**——会互相打断、产生假失败；
-- 锁里记录 owner / 任务号 / 过期时间；过期锁（进程崩溃没释放）会被下次 acquire 自动回收，不手删别人的锁；
-- 设备名用稳定逻辑名（`station3`），不要用 IP 当名字。
+- 过期锁（进程崩溃没释放）由下次 `acquire` 自动回收（`mv` 原子挪走后清理，并发回收只有一个赢家），不手删别人的锁；`renew` 不能续租已过期的锁，重新 `acquire` 即可；
+- 设备名用稳定逻辑名（`station3`），只允许字母数字与 `. _ -`，不要用 IP 当名字；
+- `~/.agents/skills/dev` 是 kit 仓库 `dsh-awf-dashboard/skills/dev/` 的软链（`./install.sh` 生成），改 kit 源即生效，不需要重装。
 
 ### 0.3 完成后先存分支，等提醒再合并（强制）
 
 工作树里做完、验证通过后：
 
 1. 提交到任务分支：`git add -A && git commit -m "<type>(<scope>): <说明>"`；
-2. **不合并 main、不 push、不打 tag**；回报用户：分支名 + 提交号 + 验证结果；
+2. **不合并主分支、不 push、不打 tag**；回报用户：分支名 + 提交号 + 验证结果；
 3. 等用户明确说「合吧」再合并（回主检出 `git merge --ff-only`，或按需 `--no-ff`），合并后 `awf status` → `check_workflow.sh` → 本地 commit。
+
+> 「主分支」按项目定：多数项目是 `main`，kit 仓库是 `dev`——不要硬编码 `main`。
 
 ---
 
@@ -218,7 +227,7 @@ whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或�
 - 手改 `### Execution Log`：该节只由 `awf log` 追加，历史行不改写
 - 不主动建任务；「删除」只认用户原话 + 二次确认；暂停 / 取消 / 结案不互相替代，含糊先反问
 - 不自动 push、不改写历史
-- 不在主检出上切分支做并行开发；不跳过设备锁直接装包/验证；开发完成后不自行合并 main
+- 不在主检出上切分支做并行开发；不跳过设备锁直接装包/验证；开发完成后不自行合并主分支
 
 ## 无技能环境兜底
 
