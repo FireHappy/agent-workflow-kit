@@ -23,9 +23,10 @@ import {
 } from './ledger.js'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
-const VERSION = '0.1.3'
+const VERSION = '0.1.4'
 const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
 const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
+let boundProjectPath = null
 
 async function exists(path) {
   try {
@@ -42,6 +43,9 @@ async function currentProjectPath() {
     if (!candidate || !candidate.startsWith('/')) continue
     if (await exists(join(candidate, 'agent-workflow', 'project.yaml'))) return resolve(candidate)
   }
+  // Codex may replay the app entrypoint without arguments after an in-app
+  // tool call. Reuse the project already validated in this MCP session.
+  if (boundProjectPath) return boundProjectPath
   // The MCP server runs from the plugin cache, so its cwd is not the Codex
   // conversation workspace. Never guess from the first registry entry.
   return null
@@ -57,6 +61,7 @@ async function allowedProjectPath(path) {
   const isIndexed = indexed.some((project) => resolve(project.path) === target)
   const isCurrent = resolve(process.cwd()) === target || resolve(process.env.AWF_PROJECT_ROOT || '') === target
   if (!isIndexed && !isCurrent) return { ok: false, code: 'project-not-registered' }
+  boundProjectPath = target
   return { ok: true, path: target }
 }
 
@@ -147,8 +152,8 @@ server.registerTool('awf_list_projects', {
 
 registerAppTool(server, 'awf_dashboard', {
   title: 'Open AWF Dashboard',
-  description: 'Open the agent-workflow dashboard for the current Codex project. Pass the absolute project root in path; do not select a project by registry order.',
-  inputSchema: { path: z.string() },
+  description: 'Open the agent-workflow dashboard for the current Codex project. Pass the absolute project root in path; an omitted path reuses the project already bound in this MCP session.',
+  inputSchema: { path: z.string().optional() },
   _meta: {
     ui: { resourceUri: DASHBOARD_URI, visibility: ['model', 'app'] },
     'openai/ui': {

@@ -1,7 +1,7 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 
 async function start() {
-  const app = new App({ name: 'codex-awf-dashboard', version: '0.1.3' })
+  const app = new App({ name: 'codex-awf-dashboard', version: '0.1.4' })
   const root = document.querySelector('#app')
   let projects = []
   let dashboard = null

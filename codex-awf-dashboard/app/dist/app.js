@@ -23758,7 +23758,7 @@ container holding the app. Specify either width or maxWidth, and either height o
 
   // app/src/main.js
   async function start() {
-    const app = new i({ name: "codex-awf-dashboard", version: "0.1.3" });
+    const app = new i({ name: "codex-awf-dashboard", version: "0.1.4" });
     const root = document.querySelector("#app");
     let projects = [];
     let dashboard = null;
