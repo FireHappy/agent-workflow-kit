@@ -23,9 +23,10 @@ import {
 } from './ledger.js'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
-const VERSION = '0.1.4'
+const VERSION = '0.1.5'
 const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
 const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
+const DEFAULT_PROJECT_ID = 'agent-workflow-kit'
 let boundProjectPath = null
 
 async function exists(path) {
@@ -46,8 +47,20 @@ async function currentProjectPath() {
   // Codex may replay the app entrypoint without arguments after an in-app
   // tool call. Reuse the project already validated in this MCP session.
   if (boundProjectPath) return boundProjectPath
+  // The plugin belongs to agent-workflow-kit. Use its registered project when
+  // Codex opens the global or thread entrypoint without a workspace path.
+  // AWF_DEFAULT_PROJECT_ROOT can override this on another machine.
+  const configured = process.env.AWF_DEFAULT_PROJECT_ROOT
+  if (configured && configured.startsWith('/') && await exists(join(configured, 'agent-workflow', 'project.yaml'))) {
+    return resolve(configured)
+  }
+  const indexed = await readIndex(AGENTS_HOME)
+  const preferred = indexed.find((project) => project.id === DEFAULT_PROJECT_ID)
+  if (preferred && await exists(join(preferred.path, 'agent-workflow', 'project.yaml'))) {
+    return resolve(preferred.path)
+  }
   // The MCP server runs from the plugin cache, so its cwd is not the Codex
-  // conversation workspace. Never guess from the first registry entry.
+  // conversation workspace. Never guess from the first unrelated registry entry.
   return null
 }
 

@@ -23758,7 +23758,7 @@ container holding the app. Specify either width or maxWidth, and either height o
 
   // app/src/main.js
   async function start() {
-    const app = new i({ name: "codex-awf-dashboard", version: "0.1.4" });
+    const app = new i({ name: "codex-awf-dashboard", version: "0.1.5" });
     const root = document.querySelector("#app");
     let projects = [];
     let dashboard = null;
@@ -24013,8 +24013,11 @@ container holding the app. Specify either width or maxWidth, and either height o
     await app.connect();
     applyHostContext(app.getHostContext());
     await loadProjects();
-    if (!dashboard && projects.filter((project) => project.exists && project.initialized).length === 1) {
-      await loadDashboard(projects.find((project) => project.exists && project.initialized).path);
+    if (!dashboard) {
+      const available = projects.filter((project) => project.exists && project.initialized);
+      const preferred = available.find((project) => project.id === "agent-workflow-kit");
+      const fallback = preferred || (available.length === 1 ? available[0] : null);
+      if (fallback) await loadDashboard(fallback.path);
     }
     render();
   }
