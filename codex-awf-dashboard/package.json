@@ -1,6 +1,6 @@
 {
   "name": "codex-awf-dashboard",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "description": "Codex plugin dashboard for agent-workflow project ledgers.",

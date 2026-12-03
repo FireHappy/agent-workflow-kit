@@ -24,9 +24,13 @@ The server exposes these tools:
 - `awf_dashboard`: open the dashboard entrypoint or load one project.
 - `awf_list_projects`: list projects registered in `~/.agents/AGENTS.md`.
 - `awf_get_dashboard`: read one project's ledger.
+- `awf_get_task`: read one project-bound task source file for task details.
 - `awf_start_task`: move a todo task into the current bucket.
 - `awf_get_archive`: inspect a completed task.
 
 Only `awf_start_task` writes project files. Project paths must be absolute and
 must be registered in the AWF index or be the current project containing
-`agent-workflow/project.yaml`.
+`agent-workflow/project.yaml`. Always pass the current Codex workspace root as
+`path`: the MCP process runs from the plugin cache, so it must not infer a
+project from its own working directory or silently select the first registry
+entry.

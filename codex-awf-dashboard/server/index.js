@@ -11,10 +11,19 @@ import {
   registerAppTool,
 } from '@modelcontextprotocol/ext-apps/server'
 import { z } from 'zod'
-import { archiveTask, ledgerOf, readIndex, startTask, TASK_TYPES } from './ledger.js'
+import {
+  archiveTask,
+  blockTitle,
+  findBlock,
+  ledgerOf,
+  readIndex,
+  readSource,
+  startTask,
+  TASK_TYPES,
+} from './ledger.js'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
-const VERSION = '0.1.1'
+const VERSION = '0.1.3'
 const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
 const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
 
@@ -33,8 +42,9 @@ async function currentProjectPath() {
     if (!candidate || !candidate.startsWith('/')) continue
     if (await exists(join(candidate, 'agent-workflow', 'project.yaml'))) return resolve(candidate)
   }
-  const projects = await readIndex(AGENTS_HOME)
-  return projects[0]?.path || null
+  // The MCP server runs from the plugin cache, so its cwd is not the Codex
+  // conversation workspace. Never guess from the first registry entry.
+  return null
 }
 
 async function allowedProjectPath(path) {
@@ -54,7 +64,17 @@ async function dashboardFor(path) {
   const project = await allowedProjectPath(path)
   if (!project.ok) return project
   const data = await ledgerOf(project.path)
-  return { ok: true, ...data }
+  const indexed = (await readIndex(AGENTS_HOME)).find((item) => resolve(item.path) === project.path)
+  return {
+    ok: true,
+    ...data,
+    project: {
+      ...data.project,
+      id: indexed?.id || data.project.name || project.path.split('/').pop(),
+      aliases: indexed?.aliases || '',
+      registered: Boolean(indexed),
+    },
+  }
 }
 
 async function listProjects() {
@@ -127,8 +147,8 @@ server.registerTool('awf_list_projects', {
 
 registerAppTool(server, 'awf_dashboard', {
   title: 'Open AWF Dashboard',
-  description: 'Open or refresh the agent-workflow dashboard for a registered project.',
-  inputSchema: { path: z.string().optional() },
+  description: 'Open the agent-workflow dashboard for the current Codex project. Pass the absolute project root in path; do not select a project by registry order.',
+  inputSchema: { path: z.string() },
   _meta: {
     ui: { resourceUri: DASHBOARD_URI, visibility: ['model', 'app'] },
     'openai/ui': {
@@ -144,11 +164,38 @@ registerAppTool(server, 'awf_dashboard', {
 server.registerTool('awf_get_dashboard', {
   title: 'Read AWF dashboard data',
   description: 'Read current tasks, todo items, recent completions, and freshness for one registered project.',
-  inputSchema: { path: z.string().optional() },
+  inputSchema: { path: z.string() },
 }, async ({ path }) => {
   const data = await dashboardFor(path)
   if (!data.ok) return errorResult(data.code)
   return toolResult(data, `Read AWF ledger for ${data.project.name || data.project.path}.`)
+})
+
+server.registerTool('awf_get_task', {
+  title: 'Read an AWF task',
+  description: 'Read one task source file and return its project-bound task details for the dashboard.',
+  inputSchema: {
+    path: z.string(),
+    type: z.enum(TASK_TYPES),
+    file: z.enum(['todo', 'current', 'done']),
+    id: z.string().regex(/^[A-Z]+-[0-9]+$/),
+  },
+}, async ({ path, type, file, id }) => {
+  const project = await allowedProjectPath(path)
+  if (!project.ok) return errorResult(project.code)
+  const result = await readSource({ projectPath: project.path, type, file, id })
+  if (!result.ok) return errorResult(result.code)
+  const block = findBlock(result.source.content, id)
+  const content = block || result.source.content
+  return toolResult({
+    ok: true,
+    project: project.path,
+    task: {
+      ...result.source,
+      content,
+      title: block ? blockTitle(block) : id,
+    },
+  }, `Read ${type}/${file}/${id} from ${project.path}.`)
 })
 
 server.registerTool('awf_start_task', {

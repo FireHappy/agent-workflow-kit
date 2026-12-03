@@ -23758,88 +23758,234 @@ container holding the app. Specify either width or maxWidth, and either height o
 
   // app/src/main.js
   async function start() {
-    const app = new i({ name: "codex-awf-dashboard", version: "0.1.1" });
+    const app = new i({ name: "codex-awf-dashboard", version: "0.1.3" });
     const root = document.querySelector("#app");
     let projects = [];
     let dashboard = null;
+    let selectedPath = "";
+    let todoType = "dev";
     let busy = false;
+    let loading = false;
     let notice = "";
+    let detail = null;
     function escapeHtml(value) {
-      return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+      return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      })[char]);
     }
     function call(name, args = {}) {
       return app.callServerTool({ name, arguments: args });
     }
+    function dataFrom(result) {
+      const data = result?.structuredContent;
+      if (!data || data.ok === false) throw new Error(data?.code || "Unable to load AWF data");
+      return data;
+    }
     function empty(text) {
       return `<div class="empty">${escapeHtml(text)}</div>`;
     }
+    function projectLabel(project) {
+      return project.name || project.aliases || project.id || project.path || "\u672A\u547D\u540D\u9879\u76EE";
+    }
+    function taskAttrs(task, file2) {
+      return `data-open-task="${escapeHtml(task.id)}" data-open-type="${escapeHtml(task.type)}" data-open-file="${file2}"`;
+    }
     function render() {
       if (!dashboard) {
-        root.innerHTML = '<div class="loading">Loading AWF Dashboard...</div>';
+        root.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-state-title">\u9009\u62E9\u5DE5\u4F5C\u6D41\u9879\u76EE</div>
+          <div class="empty-state-copy">\u5F53\u524D\u4F1A\u8BDD\u6CA1\u6709\u4F20\u5165\u9879\u76EE\u7ED1\u5B9A\uFF0C\u8BF7\u4ECE\u5DF2\u767B\u8BB0\u9879\u76EE\u4E2D\u9009\u62E9\u3002</div>
+          <div class="project-picker">${renderProjectSelect()}</div>
+        </div>`;
+        bindProjectSelect();
         return;
       }
       const project = dashboard.project || {};
       const current = dashboard.current || [];
-      const todoRows = (dashboard.todoRows || []).flatMap((group) => (group.rows || []).map((row) => ({ ...row, type: group.type })));
+      const groups = dashboard.todoRows || [];
+      const todoRows = groups.find((group) => group.type === todoType)?.rows || [];
+      const totalTodo = groups.reduce((sum, group) => sum + (group.rows || []).length, 0);
       const recent = dashboard.recent || [];
-      const freshness = dashboard.status?.fresh ? '<span class="badge good">up to date</span>' : '<span class="badge warn">status needs refresh</span>';
+      const fresh = dashboard.status?.fresh;
+      const freshness = fresh ? '<span class="status-pill good"><span class="status-dot"></span>\u8D26\u672C\u65B0\u9C9C</span>' : '<span class="status-pill warn"><span class="status-dot"></span>\u8D26\u672C\u9700\u5237\u65B0</span>';
       root.innerHTML = `
-    <div class="topbar">
-      <div><h1>AWF Dashboard</h1><div class="subline">${escapeHtml(project.name || project.path || "No project")}<br>${escapeHtml(project.path || "")}</div></div>
-      <div class="toolbar">
-        <select id="project-select" aria-label="Project">${projects.map((item) => `<option value="${escapeHtml(item.path)}" ${item.path === project.path ? "selected" : ""}>${escapeHtml(item.aliases || item.id || item.path)}</option>`).join("")}</select>
-        <button class="button" id="refresh" title="Refresh dashboard">\u21BB Refresh</button>
+      <div class="dashboard-shell">
+        <header class="topbar">
+          <div class="brand-block">
+            <div class="eyebrow">AGENT WORKFLOW</div>
+            <div class="brand-title">AWF Dashboard</div>
+          </div>
+          <div class="toolbar">
+            ${renderProjectSelect(project.path)}
+            <button class="icon-button" id="refresh" title="\u5237\u65B0\u8D26\u672C" aria-label="\u5237\u65B0\u8D26\u672C">\u21BB</button>
+          </div>
+        </header>
+
+        <section class="project-card">
+          <div class="project-main">
+            <div class="eyebrow">\u5F53\u524D\u9879\u76EE</div>
+            <h1>${escapeHtml(projectLabel(project))}</h1>
+            <div class="project-path">${escapeHtml(project.path || "")}</div>
+          </div>
+          <div class="project-status">${freshness}</div>
+          <div class="project-purpose">${project.purpose ? `\u2301 ${escapeHtml(project.purpose)}` : `\u9879\u76EE ID\uFF1A${escapeHtml(project.id || "\u672A\u767B\u8BB0")}`}</div>
+          <div class="project-updated">${dashboard.status?.updated ? `status.md \u66F4\u65B0\u4E8E ${escapeHtml(formatDate(dashboard.status.updated))}` : "\u672A\u627E\u5230 status.md \u66F4\u65B0\u65F6\u95F4"}</div>
+        </section>
+
+        ${notice ? `<div class="notice error">${escapeHtml(notice)}</div>` : ""}
+        ${loading ? '<div class="loading-line">\u6B63\u5728\u5237\u65B0\u8D26\u672C\u2026</div>' : ""}
+
+        <section class="section section-current">
+          ${sectionHead("\u5F53\u524D\u4EFB\u52A1", current.length)}
+          <div class="rows">${current.length ? current.map((task) => renderCurrent(task)).join("") : empty("\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u4EFB\u52A1")}</div>
+        </section>
+
+        <div class="lower-grid">
+          <section class="section">
+            ${sectionHead("\u5F85\u529E", totalTodo)}
+            <div class="rows todo-panel">
+              <div class="segmented" role="tablist" aria-label="\u5F85\u529E\u7C7B\u578B">
+                ${renderTodoTab("dev", "\u5F00\u53D1")}${renderTodoTab("debug", "\u8C03\u8BD5")}${renderTodoTab("docs", "\u6587\u6863")}
+              </div>
+              <div class="todo-caption"><span>\u672A\u5F00\u59CB\u4EFB\u52A1 \xB7 ${escapeHtml(todoLabel(todoType))}</span><span>${todoRows.length}</span></div>
+              <div class="todo-rows">${todoRows.length ? todoRows.map(renderTodo).join("") : empty("\u8BE5\u7C7B\u578B\u6682\u65E0\u672A\u5F00\u59CB\u4EFB\u52A1")}</div>
+            </div>
+          </section>
+
+          <section class="section">
+            ${sectionHead("\u6700\u8FD1\u5B8C\u6210", recent.length)}
+            <div class="rows">${recent.length ? recent.map(renderRecent).join("") : empty("\u8FD8\u6CA1\u6709\u5DF2\u5B8C\u6210\u4EFB\u52A1")}</div>
+          </section>
+        </div>
       </div>
-    </div>
-    <div class="notice">${freshness} <span class="subline">${dashboard.status?.updated ? `Last status update ${escapeHtml(dashboard.status.updated)}` : "No status timestamp"}</span></div>
-    <div id="notice">${notice ? `<div class="notice error">${escapeHtml(notice)}</div>` : ""}</div>
-    <div class="grid">
-      <section class="section full"><div class="section-head"><h2>Current tasks</h2><span class="section-count">${current.length}</span></div><div class="rows">${current.length ? current.map(renderCurrent).join("") : empty("No active tasks.")}</div></section>
-      <section class="section"><div class="section-head"><h2>Todo</h2><span class="section-count">${todoRows.length}</span></div><div class="rows">${todoRows.length ? todoRows.map(renderTodo).join("") : empty("No pending tasks.")}</div></section>
-      <section class="section"><div class="section-head"><h2>Recently completed</h2><span class="section-count">${recent.length}</span></div><div class="rows">${recent.length ? recent.map(renderRecent).join("") : empty("No completed tasks yet.")}</div></section>
-    </div>`;
-      document.querySelector("#project-select")?.addEventListener("change", (event) => loadDashboard(event.target.value));
-      document.querySelector("#refresh")?.addEventListener("click", () => loadDashboard(project.path));
-      root.querySelectorAll("[data-start]").forEach((button) => button.addEventListener("click", () => startTask(button.dataset.type, button.dataset.start, project.path)));
+      ${renderDetail()}`;
+      bindProjectSelect();
+      root.querySelector("#refresh")?.addEventListener("click", () => loadDashboard(project.path));
+      root.querySelectorAll("[data-todo-type]").forEach((button) => button.addEventListener("click", () => {
+        todoType = button.dataset.todoType;
+        render();
+      }));
+      root.querySelectorAll("[data-start]").forEach((button) => button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        startTask(button.dataset.type, button.dataset.start, project.path);
+      }));
+      root.querySelectorAll("[data-open-task]").forEach((row) => {
+        const open2 = () => openTask(row.dataset.openType, row.dataset.openFile, row.dataset.openTask, project.path);
+        row.addEventListener("click", (event) => {
+          if (!event.target.closest("[data-start]")) open2();
+        });
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            open2();
+          }
+        });
+      });
+      root.querySelector(".modal-backdrop[data-close-detail]")?.addEventListener("click", (event) => {
+        if (event.target !== event.currentTarget && !event.target.closest("button[data-close-detail]")) return;
+        detail = null;
+        render();
+      });
+    }
+    function renderProjectSelect(selected = selectedPath) {
+      const options = projects.filter((item) => item.exists && item.initialized).map((item) => `
+      <option value="${escapeHtml(item.path)}" ${item.path === selected ? "selected" : ""}>${escapeHtml(item.aliases || item.id || item.path)}</option>`).join("");
+      return `<select id="project-select" aria-label="\u9009\u62E9\u5DE5\u4F5C\u6D41\u9879\u76EE"><option value="" disabled ${selected ? "" : "selected"}>\u9009\u62E9\u9879\u76EE\u2026</option>${options}</select>`;
+    }
+    function bindProjectSelect() {
+      root.querySelector("#project-select")?.addEventListener("change", (event) => loadDashboard(event.target.value));
+    }
+    function sectionHead(label, count) {
+      return `<div class="section-head"><h2>${escapeHtml(label)}</h2><span class="section-count">${count}</span></div>`;
+    }
+    function formatDate(value) {
+      const date5 = new Date(value);
+      return Number.isNaN(date5.getTime()) ? value : date5.toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" });
+    }
+    function todoLabel(type) {
+      return { dev: "\u5F00\u53D1", debug: "\u8C03\u8BD5", docs: "\u6587\u6863" }[type] || type;
+    }
+    function renderTodoTab(type, label) {
+      return `<button class="segment ${todoType === type ? "active" : ""}" data-todo-type="${type}" role="tab" aria-selected="${todoType === type}">${label}</button>`;
     }
     function renderCurrent(task) {
-      const aging = task.overdue ? '<span class="badge warn">overdue</span>' : task.stale ? '<span class="badge warn">stale</span>' : "";
-      return `<div class="row"><span class="badge">${escapeHtml(task.type)} \xB7 ${escapeHtml(task.prio || "P2")}</span><div class="row-main"><div class="row-title">${escapeHtml(task.id)} ${escapeHtml(task.title || "")}</div><div class="row-meta">Owner: ${escapeHtml(task.owner || "unassigned")} \xB7 Updated: ${escapeHtml(task.updated || "unknown")}</div></div>${aging}</div>`;
+      const aging = task.overdue ? '<span class="tag warn">\u903E\u671F</span>' : task.stale ? '<span class="tag warn">\u505C\u6EDE</span>' : "";
+      return `<div class="row task-row" ${taskAttrs(task, "current")} role="button" tabindex="0">
+      <span class="type-mark type-${escapeHtml(task.type)}">${escapeHtml(task.type)}</span>
+      <div class="row-main"><div class="row-title"><strong>${escapeHtml(task.id)}</strong> ${escapeHtml(task.title || "")}</div><div class="row-meta">${escapeHtml(task.prio || "P2")} \xB7 Owner ${escapeHtml(task.owner || "\u672A\u5206\u914D")} \xB7 \u66F4\u65B0\u4E8E ${escapeHtml(task.updated || "\u672A\u77E5")}</div></div>
+      <div class="row-end">${aging}<span class="chevron">\u203A</span></div>
+    </div>`;
     }
     function renderTodo(task) {
-      return `<div class="row"><span class="badge">${escapeHtml(task.type)} \xB7 ${escapeHtml(task.prio || "P2")}</span><div class="row-main"><div class="row-title">${escapeHtml(task.id)}</div><div class="row-meta">${escapeHtml(task.desc || "")}</div></div><button class="button primary" data-start="${escapeHtml(task.id)}" data-type="${escapeHtml(task.type)}" ${busy ? "disabled" : ""}>Start</button></div>`;
+      return `<div class="row task-row" ${taskAttrs(task, "todo")} role="button" tabindex="0">
+      <span class="type-mark type-${escapeHtml(task.type)}">${escapeHtml(task.prio || "P2")}</span>
+      <div class="row-main"><div class="row-title"><strong>${escapeHtml(task.id)}</strong></div><div class="row-meta">${escapeHtml(task.desc || "")}</div></div>
+      <div class="row-end"><button class="start-button" data-start="${escapeHtml(task.id)}" data-type="${escapeHtml(task.type)}" ${busy ? "disabled" : ""}>\u5F00\u59CB</button><span class="chevron">\u203A</span></div>
+    </div>`;
     }
     function renderRecent(task) {
-      return `<div class="row"><span class="badge good">\u2713</span><div class="row-main"><div class="row-title">${escapeHtml(task.id)} ${escapeHtml(task.desc || "")}</div><div class="row-meta">${escapeHtml(task.type)} \xB7 ${escapeHtml(task.date || "")}</div></div></div>`;
+      return `<div class="row task-row" ${taskAttrs(task, "done")} role="button" tabindex="0">
+      <span class="done-mark">\u2713</span>
+      <div class="row-main"><div class="row-title"><strong>${escapeHtml(task.id)}</strong> ${escapeHtml(task.desc || "")}</div><div class="row-meta">${escapeHtml(task.date || "")} \xB7 ${escapeHtml(task.type || "")}</div></div>
+      <span class="chevron">\u203A</span>
+    </div>`;
+    }
+    function renderDetail() {
+      if (!detail) return "";
+      if (detail.busy) return '<div class="modal-backdrop"><section class="modal"><div class="loading">\u6B63\u5728\u8BFB\u53D6\u4EFB\u52A1\u2026</div></section></div>';
+      return `<div class="modal-backdrop" data-close-detail>
+      <section class="modal" role="dialog" aria-modal="true" aria-label="\u4EFB\u52A1\u8BE6\u60C5">
+        <div class="modal-head"><div><div class="eyebrow">\u4EFB\u52A1\u8BE6\u60C5</div><h2>${escapeHtml(detail.task?.id || detail.id || "")}</h2><div class="modal-path">${escapeHtml(detail.task?.absPath || "")}</div></div><button class="icon-button" data-close-detail title="\u5173\u95ED" aria-label="\u5173\u95ED">\xD7</button></div>
+        <pre>${escapeHtml(detail.task?.content || "\u4EFB\u52A1\u6E90\u6587\u4EF6\u4E3A\u7A7A")}</pre>
+      </section>
+    </div>`;
     }
     async function loadProjects() {
       const result = await call("awf_list_projects");
       projects = result?.structuredContent?.projects || [];
     }
     async function loadDashboard(path) {
-      busy = true;
+      if (!path) return;
+      selectedPath = path;
+      loading = true;
       notice = "";
       render();
       try {
-        const result = await call("awf_get_dashboard", { path });
-        dashboard = result?.structuredContent?.ok === false ? null : result?.structuredContent;
-        if (!dashboard) throw new Error(result?.structuredContent?.code || "Unable to load dashboard");
+        dashboard = dataFrom(await call("awf_get_dashboard", { path }));
+        selectedPath = dashboard.project.path;
         render();
       } catch (error62) {
-        root.innerHTML = `<div class="notice error">${escapeHtml(error62.message || error62)}</div>`;
+        dashboard = null;
+        notice = error62.message || String(error62);
+        render();
       } finally {
-        busy = false;
+        loading = false;
+      }
+    }
+    async function openTask(type, file2, id, path) {
+      detail = { busy: true, id };
+      render();
+      try {
+        detail = dataFrom(await call("awf_get_task", { path, type, file: file2, id }));
+        render();
+      } catch (error62) {
+        detail = { id, task: { id, content: `\u8BFB\u53D6\u4EFB\u52A1\u5931\u8D25\uFF1A${error62.message || error62}` } };
+        render();
       }
     }
     async function startTask(type, id, path) {
-      if (!window.confirm(`Start ${id}?`)) return;
+      if (!window.confirm(`\u5F00\u59CB\u4EFB\u52A1 ${id}\uFF1F`)) return;
       busy = true;
       notice = "";
       render();
       try {
-        const result = await call("awf_start_task", { path, type, id });
-        dashboard = result?.structuredContent?.ok === false ? null : result?.structuredContent;
-        if (!dashboard) throw new Error(result?.structuredContent?.code || "Unable to start task");
+        dashboard = dataFrom(await call("awf_start_task", { path, type, id }));
+        selectedPath = dashboard.project.path;
         render();
       } catch (error62) {
         notice = error62.message || String(error62);
@@ -23850,8 +23996,9 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
     app.ontoolresult = (result) => {
       const data = result?.structuredContent;
-      if (data?.project) {
+      if (data?.project?.path && Array.isArray(data.current)) {
         dashboard = data;
+        selectedPath = data.project.path;
         render();
       }
     };
@@ -23866,7 +24013,10 @@ container holding the app. Specify either width or maxWidth, and either height o
     await app.connect();
     applyHostContext(app.getHostContext());
     await loadProjects();
-    if (!dashboard) await loadDashboard(projects[0]?.path);
+    if (!dashboard && projects.filter((project) => project.exists && project.initialized).length === 1) {
+      await loadDashboard(projects.find((project) => project.exists && project.initialized).path);
+    }
+    render();
   }
   start().catch((error62) => {
     const root = document.querySelector("#app");
