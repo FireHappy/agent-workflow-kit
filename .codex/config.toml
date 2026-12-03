@@ -1,0 +1,2 @@
+[plugins."codex-awf-dashboard@agent-workflow-kit"]
+enabled = true

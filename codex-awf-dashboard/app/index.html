@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AWF Dashboard</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f7f9;
+        --panel: #ffffff;
+        --ink: #1d2430;
+        --muted: #687384;
+        --line: #e2e6ec;
+        --accent: #2864dc;
+        --accent-soft: #e8efff;
+        --good: #167a4b;
+        --warn: #a96500;
+        --danger: #b43d38;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root { --bg: #181a1e; --panel: #22252b; --ink: #f1f3f5; --muted: #aab2bf; --line: #3a404b; --accent: #7ea5ff; --accent-soft: #293b65; --good: #59c28c; --warn: #e9ad59; --danger: #f18079; }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      button, select { font: inherit; }
+      button { cursor: pointer; }
+      .shell { max-width: 980px; margin: 0 auto; padding: 20px; }
+      .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+      h1 { margin: 0; font-size: 21px; letter-spacing: 0; }
+      h2 { margin: 0; font-size: 14px; letter-spacing: 0; }
+      .subline { color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
+      .toolbar { display: flex; align-items: center; gap: 8px; }
+      select, .button { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); padding: 7px 10px; }
+      .button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+      .button:disabled { opacity: .55; cursor: default; }
+      .notice { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 12px; margin-bottom: 12px; }
+      .notice.error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+      .section { min-width: 0; }
+      .section.full { grid-column: 1 / -1; }
+      .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 0 0 7px; border-bottom: 1px solid var(--line); }
+      .section-count { color: var(--muted); }
+      .rows { background: var(--panel); border-radius: 8px; overflow: hidden; }
+      .row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 11px 12px; border-bottom: 1px solid var(--line); }
+      .row:last-child { border-bottom: 0; }
+      .row-main { min-width: 0; }
+      .row-title { font-weight: 600; overflow-wrap: anywhere; }
+      .row-meta { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+      .badge { display: inline-flex; align-items: center; min-height: 21px; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; font-size: 11px; }
+      .badge.good { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good); }
+      .badge.warn { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
+      .empty { color: var(--muted); padding: 14px 12px; }
+      .loading { color: var(--muted); padding: 28px 0; }
+      @media (max-width: 680px) { .shell { padding: 14px; } .topbar { display: block; } .toolbar { margin-top: 12px; } .toolbar select { flex: 1; min-width: 0; } .grid { grid-template-columns: 1fr; } .section.full { grid-column: auto; } }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div id="app"><div class="loading">Loading AWF Dashboard...</div></div>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-awf-dashboard",
+  "version": "0.1.0",
+  "description": "Inspect and advance agent-workflow ledgers from a Codex dashboard.",
+  "author": {
+    "name": "agent-workflow-kit"
+  },
+  "repository": "https://github.com/FireHappy/agent-workflow-kit",
+  "license": "MIT",
+  "keywords": ["agent-workflow", "dashboard", "codex", "project-ledger"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "AWF Dashboard",
+        "shortDescription": "Inspect agent-workflow project ledgers",
+        "longDescription": "Open a Codex dashboard for current tasks, todo items, recent completions, and workflow freshness across registered agent-workflow projects.",
+        "developerName": "agent-workflow-kit",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": [
+          "Open the AWF Dashboard for this project.",
+          "Show me the active and pending agent-workflow tasks.",
+          "Open the AWF Dashboard and help me start the highest-priority task."
+        ]
+      }
+    }
+  }
+}

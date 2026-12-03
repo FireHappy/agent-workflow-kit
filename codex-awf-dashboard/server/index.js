@@ -1,0 +1,187 @@
+import { stat } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import {
+  RESOURCE_MIME_TYPE,
+  registerAppResource,
+  registerAppTool,
+} from '@modelcontextprotocol/ext-apps/server'
+import { z } from 'zod'
+import { archiveTask, ledgerOf, readIndex, startTask, TASK_TYPES } from './ledger.js'
+
+const ROOT = resolve(new URL('..', import.meta.url).pathname)
+const VERSION = '0.1.0'
+const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
+const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
+
+async function exists(path) {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function currentProjectPath() {
+  const candidates = [process.env.AWF_PROJECT_ROOT, process.cwd()]
+  for (const candidate of candidates) {
+    if (!candidate || !candidate.startsWith('/')) continue
+    if (await exists(join(candidate, 'agent-workflow', 'project.yaml'))) return resolve(candidate)
+  }
+  const projects = await readIndex(AGENTS_HOME)
+  return projects[0]?.path || null
+}
+
+async function allowedProjectPath(path) {
+  const target = typeof path === 'string' && path.trim() ? resolve(path.trim()) : await currentProjectPath()
+  if (!target || !target.startsWith('/')) return { ok: false, code: 'project-required' }
+  if (!(await exists(join(target, 'agent-workflow', 'project.yaml')))) {
+    return { ok: false, code: 'not-an-awf-project' }
+  }
+  const indexed = await readIndex(AGENTS_HOME)
+  const isIndexed = indexed.some((project) => resolve(project.path) === target)
+  const isCurrent = resolve(process.cwd()) === target || resolve(process.env.AWF_PROJECT_ROOT || '') === target
+  if (!isIndexed && !isCurrent) return { ok: false, code: 'project-not-registered' }
+  return { ok: true, path: target }
+}
+
+async function dashboardFor(path) {
+  const project = await allowedProjectPath(path)
+  if (!project.ok) return project
+  const data = await ledgerOf(project.path)
+  return { ok: true, ...data }
+}
+
+async function listProjects() {
+  const projects = await readIndex(AGENTS_HOME)
+  const rows = []
+  for (const project of projects) {
+    const path = resolve(project.path)
+    rows.push({
+      ...project,
+      path,
+      exists: await exists(path),
+      initialized: await exists(join(path, 'agent-workflow', 'project.yaml')),
+    })
+  }
+  return rows
+}
+
+function toolResult(data, text) {
+  return {
+    structuredContent: data,
+    content: [{ type: 'text', text }],
+  }
+}
+
+function errorResult(code) {
+  return {
+    isError: true,
+    structuredContent: { ok: false, code },
+    content: [{ type: 'text', text: `AWF Dashboard error: ${code}` }],
+  }
+}
+
+function dashboardHtml() {
+  const html = readFileSync(join(ROOT, 'app/dist/index.html'), 'utf8')
+  const js = readFileSync(join(ROOT, 'app/dist/app.js'), 'utf8')
+  return html.replace('<script type="module" src="./app.js"></script>', `<script type="module">${js}</script>`)
+}
+
+const server = new McpServer(
+  { name: 'codex-awf-dashboard', version: VERSION },
+  {
+    instructions:
+      'Use AWF Dashboard tools to inspect agent-workflow ledgers. Before a write, confirm the target project and task with the user.',
+  },
+)
+
+registerAppResource(server, 'dashboard', DASHBOARD_URI, {}, async () => ({
+  contents: [{
+    uri: DASHBOARD_URI,
+    mimeType: RESOURCE_MIME_TYPE,
+    text: dashboardHtml(),
+    _meta: {
+      'openai/ui': {
+        preferredDisplayMode: 'fullscreen',
+        availableDisplayModes: ['inline', 'fullscreen'],
+      },
+    },
+  }],
+}))
+
+server.registerTool('awf_list_projects', {
+  title: 'List AWF projects',
+  description: 'List registered agent-workflow projects available to the dashboard.',
+  inputSchema: {},
+}, async () => {
+  const projects = await listProjects()
+  return toolResult({ projects }, `Found ${projects.length} registered AWF projects.`)
+})
+
+registerAppTool(server, 'awf_dashboard', {
+  title: 'Open AWF Dashboard',
+  description: 'Open or refresh the agent-workflow dashboard for a registered project.',
+  inputSchema: { path: z.string().optional() },
+  _meta: {
+    ui: { resourceUri: DASHBOARD_URI, visibility: ['model', 'app'] },
+    'openai/ui': {
+      entrypoints: [{ type: 'global' }, { type: 'thread' }],
+    },
+  },
+}, async ({ path }) => {
+  const data = await dashboardFor(path)
+  if (!data.ok) return errorResult(data.code)
+  return toolResult(data, `AWF Dashboard loaded for ${data.project.name || data.project.path}.`)
+})
+
+server.registerTool('awf_get_dashboard', {
+  title: 'Read AWF dashboard data',
+  description: 'Read current tasks, todo items, recent completions, and freshness for one registered project.',
+  inputSchema: { path: z.string().optional() },
+}, async ({ path }) => {
+  const data = await dashboardFor(path)
+  if (!data.ok) return errorResult(data.code)
+  return toolResult(data, `Read AWF ledger for ${data.project.name || data.project.path}.`)
+})
+
+server.registerTool('awf_start_task', {
+  title: 'Start an AWF task',
+  description: 'Move one todo task into the current active bucket after the user confirms the task.',
+  inputSchema: {
+    path: z.string(),
+    type: z.enum(TASK_TYPES),
+    id: z.string().regex(/^[A-Z]+-[0-9]+$/),
+  },
+}, async ({ path, type, id }) => {
+  const project = await allowedProjectPath(path)
+  if (!project.ok) return errorResult(project.code)
+  const result = await startTask({ projectPath: project.path, type, id })
+  if (!result.ok) return errorResult(result.code)
+  const data = await dashboardFor(project.path)
+  return toolResult({ ...data, started: result.task }, `Started ${id} in ${project.path}.`)
+})
+
+server.registerTool('awf_get_archive', {
+  title: 'Read an AWF archive entry',
+  description: 'Read the summary and task block for a completed AWF task.',
+  inputSchema: { path: z.string(), id: z.string().regex(/^[A-Z]+-[0-9]+$/) },
+}, async ({ path, id }) => {
+  const project = await allowedProjectPath(path)
+  if (!project.ok) return errorResult(project.code)
+  const result = await archiveTask({ projectPath: project.path, id })
+  if (!result.ok) return errorResult(result.code)
+  return toolResult(result, `Read archived task ${id}.`)
+})
+
+export { allowedProjectPath, dashboardFor, listProjects }
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const transport = new StdioServerTransport()
+  await server.connect(transport)
+}

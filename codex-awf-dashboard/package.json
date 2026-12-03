@@ -1,0 +1,20 @@
+{
+  "name": "codex-awf-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Codex plugin dashboard for agent-workflow project ledgers.",
+  "scripts": {
+    "build": "node scripts/build-app.mjs",
+    "test": "node --test test/*.test.js",
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
