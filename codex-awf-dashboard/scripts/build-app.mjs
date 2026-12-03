@@ -9,7 +9,7 @@ await mkdir(dirname(outfile), { recursive: true })
 await build({
   entryPoints: [resolve(root, 'app/src/main.js')],
   bundle: true,
-  format: 'esm',
+  format: 'iife',
   platform: 'browser',
   target: 'es2022',
   outfile,

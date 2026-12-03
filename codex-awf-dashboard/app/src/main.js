@@ -1,11 +1,12 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 
-const app = new App({ name: 'codex-awf-dashboard', version: '0.1.0' })
-const root = document.querySelector('#app')
-let projects = []
-let dashboard = null
-let busy = false
-let notice = ''
+async function start() {
+  const app = new App({ name: 'codex-awf-dashboard', version: '0.1.1' })
+  const root = document.querySelector('#app')
+  let projects = []
+  let dashboard = null
+  let busy = false
+  let notice = ''
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]))
@@ -60,65 +61,71 @@ function renderRecent(task) {
   return `<div class="row"><span class="badge good">✓</span><div class="row-main"><div class="row-title">${escapeHtml(task.id)} ${escapeHtml(task.desc || '')}</div><div class="row-meta">${escapeHtml(task.type)} · ${escapeHtml(task.date || '')}</div></div></div>`
 }
 
-async function loadProjects() {
-  const result = await call('awf_list_projects')
-  projects = result?.structuredContent?.projects || []
-}
-
-async function loadDashboard(path) {
-  busy = true
-  notice = ''
-  render()
-  try {
-    const result = await call('awf_get_dashboard', { path })
-    dashboard = result?.structuredContent?.ok === false ? null : result?.structuredContent
-    if (!dashboard) throw new Error(result?.structuredContent?.code || 'Unable to load dashboard')
-    render()
-  } catch (error) {
-    root.innerHTML = `<div class="notice error">${escapeHtml(error.message || error)}</div>`
-  } finally {
-    busy = false
+  async function loadProjects() {
+    const result = await call('awf_list_projects')
+    projects = result?.structuredContent?.projects || []
   }
-}
 
-async function startTask(type, id, path) {
-  if (!window.confirm(`Start ${id}?`)) return
-  busy = true
-  notice = ''
-  render()
-  try {
-    const result = await call('awf_start_task', { path, type, id })
-    dashboard = result?.structuredContent?.ok === false ? null : result?.structuredContent
-    if (!dashboard) throw new Error(result?.structuredContent?.code || 'Unable to start task')
+  async function loadDashboard(path) {
+    busy = true
+    notice = ''
     render()
-  } catch (error) {
-    notice = error.message || String(error)
-    render()
-  } finally {
-    busy = false
+    try {
+      const result = await call('awf_get_dashboard', { path })
+      dashboard = result?.structuredContent?.ok === false ? null : result?.structuredContent
+      if (!dashboard) throw new Error(result?.structuredContent?.code || 'Unable to load dashboard')
+      render()
+    } catch (error) {
+      root.innerHTML = `<div class="notice error">${escapeHtml(error.message || error)}</div>`
+    } finally {
+      busy = false
+    }
   }
-}
 
-app.ontoolresult = (result) => {
-  const data = result?.structuredContent
-  if (data?.project) {
-    dashboard = data
+  async function startTask(type, id, path) {
+    if (!window.confirm(`Start ${id}?`)) return
+    busy = true
+    notice = ''
     render()
+    try {
+      const result = await call('awf_start_task', { path, type, id })
+      dashboard = result?.structuredContent?.ok === false ? null : result?.structuredContent
+      if (!dashboard) throw new Error(result?.structuredContent?.code || 'Unable to start task')
+      render()
+    } catch (error) {
+      notice = error.message || String(error)
+      render()
+    } finally {
+      busy = false
+    }
   }
+
+  app.ontoolresult = (result) => {
+    const data = result?.structuredContent
+    if (data?.project) {
+      dashboard = data
+      render()
+    }
+  }
+
+  app.onerror = (error) => {
+    root.innerHTML = `<div class="notice error">${escapeHtml(error?.message || error)}</div>`
+  }
+
+  function applyHostContext(context) {
+    if (context?.theme) applyDocumentTheme(context.theme)
+    if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables)
+  }
+
+  app.addEventListener('hostcontextchanged', applyHostContext)
+
+  await app.connect()
+  applyHostContext(app.getHostContext())
+  await loadProjects()
+  if (!dashboard) await loadDashboard(projects[0]?.path)
 }
 
-app.onerror = (error) => {
-  root.innerHTML = `<div class="notice error">${escapeHtml(error?.message || error)}</div>`
-}
-
-function applyHostContext(context) {
-  if (context?.theme) applyDocumentTheme(context.theme)
-  if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables)
-}
-
-app.addEventListener('hostcontextchanged', applyHostContext)
-
-await app.connect()
-applyHostContext(app.getHostContext())
-await loadProjects()
-if (!dashboard) await loadDashboard(projects[0]?.path)
+start().catch((error) => {
+  const root = document.querySelector('#app')
+  if (root) root.innerHTML = `<div class="notice error">${String(error?.message || error)}</div>`
+})

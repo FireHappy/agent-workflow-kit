@@ -14,7 +14,7 @@ import { z } from 'zod'
 import { archiveTask, ledgerOf, readIndex, startTask, TASK_TYPES } from './ledger.js'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
-const VERSION = '0.1.0'
+const VERSION = '0.1.1'
 const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
 const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
 
@@ -90,7 +90,8 @@ function errorResult(code) {
 function dashboardHtml() {
   const html = readFileSync(join(ROOT, 'app/dist/index.html'), 'utf8')
   const js = readFileSync(join(ROOT, 'app/dist/app.js'), 'utf8')
-  return html.replace('<script type="module" src="./app.js"></script>', `<script type="module">${js}</script>`)
+  // A replacement function keeps bundle literals such as `$&` from being expanded by String.replace.
+  return html.replace('<script type="module" src="./app.js"></script>', () => `<script>${js}</script>`)
 }
 
 const server = new McpServer(
