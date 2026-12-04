@@ -30,9 +30,9 @@ The server exposes these tools:
 
 Only `awf_start_task` writes project files. Project paths must be absolute and
 must be registered in the AWF index or be the current project containing
-`agent-workflow/project.yaml`. When no `path` is supplied, the plugin defaults
-to the registered `agent-workflow-kit` project, or to
+`agent-workflow/project.yaml`. When no `path` is supplied, the plugin resolves
+the active Codex workspace from the local session metadata, or uses
 `AWF_DEFAULT_PROJECT_ROOT` when configured. Pass the current Codex workspace
-root as `path` when you want to bind the dashboard to another workspace. A
-host replay without `path` reuses the project already validated in that MCP
-session. The plugin never selects the first unrelated registry entry.
+root as `path` when the host provides it. A host replay without `path` reuses
+the project already validated in that MCP session. If no active workspace can
+be resolved, the app shows the registered project picker.

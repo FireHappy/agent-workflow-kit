@@ -23758,7 +23758,7 @@ container holding the app. Specify either width or maxWidth, and either height o
 
   // app/src/main.js
   async function start() {
-    const app = new i({ name: "codex-awf-dashboard", version: "0.1.5" });
+    const app = new i({ name: "codex-awf-dashboard", version: "0.1.6" });
     const root = document.querySelector("#app");
     let projects = [];
     let dashboard = null;
@@ -23967,6 +23967,21 @@ container holding the app. Specify either width or maxWidth, and either height o
         loading = false;
       }
     }
+    async function loadDefaultDashboard() {
+      loading = true;
+      notice = "";
+      render();
+      try {
+        dashboard = dataFrom(await call("awf_dashboard", {}));
+        selectedPath = dashboard.project.path;
+      } catch (error62) {
+        dashboard = null;
+        notice = error62.message || String(error62);
+      } finally {
+        loading = false;
+        render();
+      }
+    }
     async function openTask(type, file2, id, path) {
       detail = { busy: true, id };
       render();
@@ -24014,10 +24029,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     applyHostContext(app.getHostContext());
     await loadProjects();
     if (!dashboard) {
-      const available = projects.filter((project) => project.exists && project.initialized);
-      const preferred = available.find((project) => project.id === "agent-workflow-kit");
-      const fallback = preferred || (available.length === 1 ? available[0] : null);
-      if (fallback) await loadDashboard(fallback.path);
+      await loadDefaultDashboard();
     }
     render();
   }

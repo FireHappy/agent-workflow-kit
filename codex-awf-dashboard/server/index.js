@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises'
+import { open, readdir, stat } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -23,10 +23,9 @@ import {
 } from './ledger.js'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
-const VERSION = '0.1.5'
+const VERSION = '0.1.6'
 const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
 const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
-const DEFAULT_PROJECT_ID = 'agent-workflow-kit'
 let boundProjectPath = null
 
 async function exists(path) {
@@ -38,6 +37,72 @@ async function exists(path) {
   }
 }
 
+async function sessionFiles(root, depth = 0) {
+  if (depth > 3) return []
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files = []
+  for (const entry of entries) {
+    const path = join(root, entry.name)
+    if (entry.isDirectory()) files.push(...await sessionFiles(path, depth + 1))
+    else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push(path)
+  }
+  return files
+}
+
+async function firstLine(path) {
+  let handle
+  try {
+    handle = await open(path, 'r')
+    const buffer = Buffer.alloc(8192)
+    const result = await handle.read(buffer, 0, buffer.length, 0)
+    return buffer.subarray(0, result.bytesRead).toString('utf8').split(/\r?\n/, 1)[0]
+  } catch {
+    return ''
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+function sessionRoots(source) {
+  const roots = []
+  const cwd = source.match(/"cwd"\s*:\s*("(?:\\.|[^"\\])*")/)
+  if (cwd) {
+    try { roots.push(JSON.parse(cwd[1])) } catch { /* ignore malformed metadata */ }
+  }
+  const workspace = source.match(/"runtime_workspace_roots"\s*:\s*\[\s*("(?:\\.|[^"\\])*")/)
+  if (workspace) {
+    try { roots.push(JSON.parse(workspace[1])) } catch { /* ignore malformed metadata */ }
+  }
+  return roots
+}
+
+async function latestCodexProjectPath() {
+  const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')
+  const files = await sessionFiles(join(codexHome, 'sessions'))
+  const candidates = []
+  for (const path of files) {
+    try {
+      candidates.push({ path, mtime: (await stat(path)).mtimeMs })
+    } catch {
+      // The session may disappear while Codex rotates its history.
+    }
+  }
+  candidates.sort((a, b) => b.mtime - a.mtime)
+  for (const candidate of candidates) {
+    for (const root of sessionRoots(await firstLine(candidate.path))) {
+      if (typeof root !== 'string' || !root.startsWith('/')) continue
+      const projectPath = resolve(root)
+      if (await exists(join(projectPath, 'agent-workflow', 'project.yaml'))) return projectPath
+    }
+  }
+  return null
+}
+
 async function currentProjectPath() {
   const candidates = [process.env.AWF_PROJECT_ROOT, process.cwd()]
   for (const candidate of candidates) {
@@ -47,21 +112,16 @@ async function currentProjectPath() {
   // Codex may replay the app entrypoint without arguments after an in-app
   // tool call. Reuse the project already validated in this MCP session.
   if (boundProjectPath) return boundProjectPath
-  // The plugin belongs to agent-workflow-kit. Use its registered project when
-  // Codex opens the global or thread entrypoint without a workspace path.
-  // AWF_DEFAULT_PROJECT_ROOT can override this on another machine.
+  // AWF_DEFAULT_PROJECT_ROOT is an explicit local override for hosts that do
+  // not expose a workspace path to their MCP process.
   const configured = process.env.AWF_DEFAULT_PROJECT_ROOT
   if (configured && configured.startsWith('/') && await exists(join(configured, 'agent-workflow', 'project.yaml'))) {
     return resolve(configured)
   }
-  const indexed = await readIndex(AGENTS_HOME)
-  const preferred = indexed.find((project) => project.id === DEFAULT_PROJECT_ID)
-  if (preferred && await exists(join(preferred.path, 'agent-workflow', 'project.yaml'))) {
-    return resolve(preferred.path)
-  }
-  // The MCP server runs from the plugin cache, so its cwd is not the Codex
-  // conversation workspace. Never guess from the first unrelated registry entry.
-  return null
+  // Codex launches plugin processes from the plugin cache. Its local session
+  // metadata still records the active conversation workspace, so use that
+  // project when the host did not pass a path to the entrypoint.
+  return latestCodexProjectPath()
 }
 
 async function allowedProjectPath(path) {
@@ -165,7 +225,7 @@ server.registerTool('awf_list_projects', {
 
 registerAppTool(server, 'awf_dashboard', {
   title: 'Open AWF Dashboard',
-  description: 'Open the agent-workflow dashboard for the current Codex project. Pass the absolute project root in path; an omitted path reuses the project already bound in this MCP session.',
+  description: 'Open the agent-workflow dashboard for the current Codex project. Pass the absolute project root in path when available; an omitted path resolves the active Codex workspace or reuses the bound project.',
   inputSchema: { path: z.string().optional() },
   _meta: {
     ui: { resourceUri: DASHBOARD_URI, visibility: ['model', 'app'] },

@@ -1,7 +1,7 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 
 async function start() {
-  const app = new App({ name: 'codex-awf-dashboard', version: '0.1.5' })
+  const app = new App({ name: 'codex-awf-dashboard', version: '0.1.6' })
   const root = document.querySelector('#app')
   let projects = []
   let dashboard = null
@@ -231,6 +231,22 @@ async function start() {
     }
   }
 
+  async function loadDefaultDashboard() {
+    loading = true
+    notice = ''
+    render()
+    try {
+      dashboard = dataFrom(await call('awf_dashboard', {}))
+      selectedPath = dashboard.project.path
+    } catch (error) {
+      dashboard = null
+      notice = error.message || String(error)
+    } finally {
+      loading = false
+      render()
+    }
+  }
+
   async function openTask(type, file, id, path) {
     detail = { busy: true, id }
     render()
@@ -286,10 +302,7 @@ async function start() {
   applyHostContext(app.getHostContext())
   await loadProjects()
   if (!dashboard) {
-    const available = projects.filter((project) => project.exists && project.initialized)
-    const preferred = available.find((project) => project.id === 'agent-workflow-kit')
-    const fallback = preferred || (available.length === 1 ? available[0] : null)
-    if (fallback) await loadDashboard(fallback.path)
+    await loadDefaultDashboard()
   }
   render()
 }
