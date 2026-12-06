@@ -2,6 +2,14 @@
 name: agent-workflow-scaffold
 description: 在空项目或已有仓库中生成可移植的 agent 工作流框架（任务账本、流程规范、AGENTS.md 入口、awf 校验工具），不绑定 DSH/Codex/Claude 任一 harness。
 whenToUse: 用户要求为新项目搭建 agent 协作流程、初始化任务账本与状态文件、生成仓库根 AGENTS.md 入口，或把现有项目接入 agent-workflow。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-04
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: init_success_rate, route_record_rate, check_failure_rate, user_reminders
 ---
 
 # agent-workflow 脚手架
@@ -13,7 +21,7 @@ whenToUse: 用户要求为新项目搭建 agent 协作流程、初始化任务�
 
 生成器与产物分离，所以同一套框架可以在不同 harness 之间复用，入口文件不会成为第二份规范。
 
-> 跨项目派发手册在技能 `cross-project-dispatch`（`SKILL.md`；插件 skills/ 下与框架技能同级平铺）；细则参见其同目录 `DISPATCH.md`。
+> 跨项目派发手册在技能 `cross-project-dispatch/SKILL.md`；插件 `skills/` 下与框架技能同级平铺，完整细则集中在该技能内。
 
 ## 前置检查
 
@@ -80,7 +88,7 @@ agent-workflow/
 
 ## 流程手册（技能内置，v1.2.0 骨架化）
 
-项目内不生成 workflows/ 副本；**完整执行细节在技能**（v1.2.0 骨架化）：
+项目内不生成 `workflows/` 副本。**完整执行细节在技能**（v1.2.0 骨架化）：
 
 | 流程 | 技能 | 状态机 |
 |------|------|--------|

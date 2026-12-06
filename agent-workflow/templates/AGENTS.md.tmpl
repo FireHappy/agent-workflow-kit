@@ -6,11 +6,11 @@
 ## 开工顺序
 
 1. 读 `agent-workflow/tasks/status.md`（唯一状态摘要，由 awf 生成，不要手改）
-2. 按任务类型**只加载一个**流程手册：技能已在全局技能库（DSH 启动注入，凭 `whenToUse` 自动匹配），按任务类型加载对应技能即可，细节全在技能内——本入口不列举技能清单，新增/调整技能只动技能库
-3. 开始前先读 `agent-workflow/memory/history/` 中**同类主题的过往结论**（修复类先读过去修法、生成类先读上次教训、排查类先读已知坑）；有 INDEX.md 则先读索引
-4. 有自己名下 `active/verify/review/blocked` 的任务先恢复；没有则从 `tasks/<type>/todo/` 认领（目录式：每个任务一个 `<ID>.md`，`todo/README.md` 为检索索引，由 `awf status` 生成）
-5. 动手前把任务写入 `tasks/<type>/current/<ID>.md`（从 `todo/` 移入 `current/` 并改状态为 active）：优先级、状态、Owner、验收标准、下一步；认领/归档只移动文件 + 同步状态字段，索引 `README.md` 由 `awf status` 自动重生成
-6. 收尾：归档（`current/` → `done/` 移动文件 + 状态改 `done` + 补 `完成日期`）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 `agent-workflow/skills/<name>/` → `./agent-workflow/check_workflow.sh` 通过 → `~/.agents/skills/agent-workflow-scaffold/bin/awf status` → 本地 commit
+2. 在第一次修改文件、运行有副作用的命令或创建外部产物前，按 `agent-workflow-scaffold/references/workflow-contract.md` 做 `direct`、`light`、`full` 路由判断，并运行 `awf route` 记录
+3. 任务进入完整流程时只加载一个匹配技能。技能正文由全局技能库按 `whenToUse` 匹配，流程细节以技能和共享契约为准
+4. 开始前先读 `agent-workflow/memory/history/` 中同类主题的过往结论；有 INDEX.md 则先读索引
+5. 有自己名下 `active/verify/review/blocked` 的任务先恢复；完整任务没有现成记录时，从 `tasks/<type>/todo/` 认领并移入 `current/`
+6. 收尾按共享契约完成验证、复核、归档、`awf status`、`check_workflow.sh` 和本地 commit
 
 ## 铁律
 

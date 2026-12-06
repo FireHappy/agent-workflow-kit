@@ -2,6 +2,14 @@
 name: mac-health-check
 description: Mac 健康检查（只读）：扫描磁盘、内存/swap、Top 内存进程和缓存分级（绿/黄/红），默认不删除任何文件；清理必须人工确认并走隔离区。
 whenToUse: Mac 变慢、磁盘/内存占用排查、缓存清理前体检、每日 09:30 Mac 健康检查报告、判断哪些 App 占内存可关闭。只读扫描，不直接删系统文件、不杀进程。
+lifecycle: experimental
+owner: agent-workflow-kit
+introduced: 2026-12-06
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, adherence_rate, report_delivery_rate, false_positive_rate, user_reminders
 ---
 
 # mac-health-check · Mac 健康检查（只读）

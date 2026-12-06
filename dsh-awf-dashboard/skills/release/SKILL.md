@@ -2,12 +2,20 @@
 name: release
 description: agent-workflow 发版流程（探测→bump→CHANGELOG→tag→收尾）：先读项目本地发版技能 agent-workflow/skills/release（有则按项目定制流程，不回退默认）；版本号策略、版本落点探测、CHANGELOG 与 tag 规范。
 whenToUse: 用户要求发版/升级版本号/打 tag/更新 CHANGELOG、或需 release 工作流（先探测版本方案再 bump）时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-04
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, version_consistency_rate, rollback_rate, release_rework_rate, user_reminders
 ---
 
 # agent-workflow · 发版（技能）
 
 > 由 agent-workflow-scaffold 主技能路由加载（AGENTS.md 开工顺序按任务类型强制加载本技能）。
-> 项目内无 workflow 副本：本技能是实体目录（install.sh copy 安装），更新重跑 `./install.sh`。
+> 项目内无 workflow 副本：本技能是 `~/.agents/skills/release` 指向的唯一技能源，更新后按安装流程刷新技能入口。
 > 路径约定：以下 `tasks/`、`memory/`、`skills/`、`project.yaml` 均为目标项目 `agent-workflow/` 下的相对路径。
 
 ## 第 0 步（强制）：先读项目本地发版技能
@@ -145,7 +153,7 @@ git tag --list --sort=-v:refname
   纯脚本/文档项目无 clang 头文件搜索路径问题，可保持默认根 `VERSION`（向后兼容）。根目录残留 `VERSION` 时 `awf check` 会给出迁移软提示。
 - **双版本模型（DEV-205，适用于 agent-workflow-kit 自身与派生框架）**：技能版本 Skill-Version（`agent-workflow/VERSION`，semver，每次发版 bump；插件显示、技能实体安装消费）与骨架版本 Framework-Version（`agent-workflow/FRAMEWORK_VERSION`，固定路径；仅骨架契约变化时 bump；`awf upgrade` 判定与插件 outdated 消费）解耦：
   - **骨架契约变化**（bin/awf、AGENTS.md.tmpl、project.yaml.tmpl、账本结构、check 门禁、pre-commit、README.md 骨架文件）→ **两版同升**：`FRAMEWORK_VERSION` 升一个 minor 级（1.0.0 → 1.1.0），`VERSION` 正常按版本位 bump——存量项目需 `awf upgrade` 迁移。
-  - **纯技能更新**（流程细节、SKILL.md、插件注入文本、install.sh）→ **只升技能版 `VERSION`**，`FRAMEWORK_VERSION` 不动——项目零升级（重跑 `./install.sh` 即同步技能实体）。
+  - **纯技能更新**（流程细节、SKILL.md、插件注入文本、安装入口）→ **只升技能版 `VERSION`**，`FRAMEWORK_VERSION` 不动。技能通过 `~/.agents/skills/*` 软链生效，项目零升级。
   - `FRAMEWORK_VERSION` 落点规范：固定 `agent-workflow/FRAMEWORK_VERSION`，**勿放项目根**（与锚点铁律同位置规范）；不进 project.yaml 键、不走 `version_file` 机制，由 init/upgrade 自动登记，本流程不手动改。
 - 版本号变更要能单独审阅，不要夹带无关改动
 - 计划 tag 名与版本号一致；重名处理见 Step 5（同版本内、本地未推送才允许移动；否则升版本）

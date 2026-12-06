@@ -1,0 +1,55 @@
+# agent-workflow 共享生命周期契约
+
+这份契约供 `dev`、`debug`、`docs` 和需要进入任务生命周期的其他流程技能共同引用。
+
+## 任务入口
+
+每个 Agent 在第一次修改文件、执行有副作用的命令或创建外部产物前，先完成一次三档路由判断。
+
+### direct
+
+只读查询、单一动作、不改变文件或外部状态、不需要测试、复核、回滚或后续跟进时使用。回复中说明跳过理由，可用 `awf route --mode direct` 留下记录。
+
+### light
+
+单文件、小范围、低风险变更时使用。至少记录任务目的、修改文件、验证方式和结果。可以使用任务账本，但省略不必要的方案和协作步骤。
+
+### full
+
+满足以下任一条件时使用。
+
+- 修改多个文件或多个模块
+- 需要编译、测试、设备验证或人工验收
+- 涉及外部系统、定时任务、插件、发版或跨项目协作
+- 需要多个 Agent、多个会话或多个工作日
+- 存在回滚、权限或数据安全风险
+- 用户明确要求开发、修复、重构、升级、发版或审查
+- 原因未明确，需要诊断和证据收集
+
+完整任务必须有任务 ID、Owner、修改范围、验收标准、验证方式和下一步。
+
+## 共同生命周期
+
+1. 路由。记录 `mode`、`reason`、`skill`、`task_id` 和 `outcome`。
+2. 认领。任务进入 `current/` 后才允许持续修改，Owner 和范围必须明确。
+3. 执行。每次修改任务正文都追加一条 `awf log`，新发现的独立问题进入 cache 或新任务。
+4. 验证。使用可重复命令、最小复现或人工验收记录结果。不可验证时写明阻塞原因。
+5. 复核。涉及代码、契约、外部状态或公开行为的任务进入 review。复核者独立重跑验证并核对落地证据。
+6. 收口。补齐结果和未解决项，刷新 `awf status`，通过 `check_workflow.sh`，再归档和本地提交。
+
+## 路由与技能使用记录
+
+```sh
+~/.agents/skills/agent-workflow-scaffold/bin/awf route DEV-xxx \
+  --mode full --skill dev --reason "修改多个技能并需要 smoke 验证" \
+  --outcome "进入 current"
+
+~/.agents/skills/agent-workflow-scaffold/bin/awf skill-event dev \
+  --event complete --task-id DEV-xxx --note "完成实现并通过验证"
+```
+
+路由记录写入 `agent-workflow/tasks/routing.log`，技能事件写入 `agent-workflow/tasks/skill-usage.log`。两者用于评估触发率、遵循率、摩擦、失败和收益，不修改技能 frontmatter。
+
+## 兼容与升级
+
+旧任务可以继续按原账本格式完成。新建或实质更新的任务补充 `路由` 字段并记录 `awf route`。项目升级时由 `awf check` 提示缺失项，再由任务 Owner 补齐。

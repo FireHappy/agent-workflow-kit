@@ -2,6 +2,14 @@
 name: skill-evolution
 description: 每日自省 / 技能进化流程：挖反复出现或长期未解决的问题与工作流卡壳点，证据分级、排序，再设计新技能或改进旧技能，验证后交付报告。
 whenToUse: 用户要求每日/定期复盘、总结「一直解决不了/反复出现」的问题、把踩坑沉淀成技能，或明确要求「设计新技能/改进旧技能」时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-12-06
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retired_skill_count
 ---
 
 # agent-workflow · 每日自省 / 技能进化
@@ -23,6 +31,7 @@ whenToUse: 用户要求每日/定期复盘、总结「一直解决不了/反复�
 3. **只改能自动执行的**：每条改进必须落到 SKILL.md 的步骤/硬闸/自检，或 `scripts/` 的可执行检查；不写口号。
 4. **一次一处**：每个技能一次只加 1–2 条硬规则；规则膨胀到没人读等于没加。
 5. **改完必验证**：技能里引用的命令要真跑；新技能 frontmatter 三件套齐全、能被路由命中。
+6. **生命周期有证据**：技能状态由使用事件、任务结果和维护成本共同决定，不按行数或最近提交时间直接淘汰。
 
 ## 执行步骤
 
@@ -44,18 +53,31 @@ whenToUse: 用户要求每日/定期复盘、总结「一直解决不了/反复�
 - 分类：**A** 已解决且有兜底 / **B** 修过又复发 / **C** 一直绕过 / **D** 流程摩擦
 - 排序权重：复发次数 × 影响面 × 兜底缺口；同分优先「能自动检查」的
 
+同时建立技能评估表：
+
+| 技能 | 生命周期 | 触发次数 | 完成次数 | 摩擦/失败 | 用户提醒 | 返工/收益 | 下一次复审 |
+|---|---|---:|---:|---:|---:|---|---|
+| `<skill>` | active / experimental / deprecated / retired | `skill-usage.log` | `skill-usage.log` | `skill-usage.log` | 事件 note | 任务与报告证据 | frontmatter |
+
+指标来源优先使用 `agent-workflow/tasks/skill-usage.log`，再用任务日志、验证记录和报告补充。数据不足时写「待观察」，不写成淘汰结论。
+
 ### Step 3：定改进落点（三选一）
 
 1. **改旧技能**：在失败发生的那一步加硬闸（停止条件 / 证据要求 / 回滚点），不要只写进「原则」段。
 2. **加可执行检查**：能脚本化的写成 `scripts/*.sh`，挂到现有 verify / check 流程；不能自动化的写成清单项。
 3. **建新技能**：只在新问题域与现有技能不重叠时建；frontmatter 必须有 `name` / `description` / `whenToUse`，且 `whenToUse` 写触发语而不是内容摘要。
 
+每周对每个技能做一次决策。仍有明确任务覆盖且结果稳定时保留。模型、harness、命令或仓库结构变化导致遵循率下降时适配。职责边界重叠时合并。已有替代方案时标记 `deprecated`，保留迁移提示并停止新增能力。完成退役条件后标记 `retired`，移出正常安装和路由目录并保留历史记录。
+
+技能退役前必须确认没有唯一调用方，已有替代技能或需求已经消失，入口、测试和文档引用已清理，`retirement_reason` 与迁移路径已记录，并完成至少一个复审周期的 `deprecated` 缓冲。
+
 ### Step 4：实施与验证
 
-- 改技能后重跑 `./install.sh`（`~/.agents/skills/*` 是软链，装完才生效）
+- 技能源通过 `~/.agents/skills/*` 软链生效，修改仓库源后无需复制安装。安装入口或链接失效时再运行 `./install.sh`
 - 真跑技能里引用的命令（至少 `--help` / `--dry-run`），把输出摘要留档
 - 跑 `./agent-workflow/check_workflow.sh` 与 `awf status`
 - 报告里写「改前证据 → 改后验证」，不能只写「已改」
+- 记录技能事件：`awf skill-event <skill> --event trigger|complete|skip|friction|failure --note "..." [--task-id ID]`。
 
 ### Step 5：报告模板
 
@@ -82,6 +104,8 @@ whenToUse: 用户要求每日/定期复盘、总结「一直解决不了/反复�
 - 同一问题连续 2 轮改进仍复发 → 停止加规则，改为「搭可重复测试」或标 `blocked`。
 - 报告必须有一条「本次没解决 / 没验证」的诚实条目。
 - 不为了凑数新建技能；旧技能能加一条硬闸解决，就不新建。
+- 没有使用事件或任务结果时，技能只能标记为 `experimental` 或「待观察」，不能直接标记 `deprecated` 或 `retired`。
+- `deprecated` 技能必须填写 `successor` 或明确记录无替代方案，`retired` 技能必须完成引用清理和迁移验证。
 
 ## 自检清单
 
@@ -91,6 +115,8 @@ whenToUse: 用户要求每日/定期复盘、总结「一直解决不了/反复�
 - [ ] 技能引用的命令真跑过，失败也如实记录
 - [ ] `check_workflow.sh` 通过、`awf status` 已刷新
 - [ ] 报告含未解决项与明日候选
+- [ ] 技能评估包含触发、遵循、摩擦、结果和下一次复审时间
+- [ ] 生命周期变化同步 frontmatter、迁移说明、测试和引用
 
 ## 无技能环境兜底
 

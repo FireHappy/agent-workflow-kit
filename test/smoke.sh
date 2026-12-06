@@ -21,6 +21,7 @@ DISPATCH_CLI="$DISPATCH_IMPL"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export DSH_AGENTS_HOME="$TMP/agents"
+export DSH_HOME="$TMP/dsh"
 
 # DEV-186 形态检测：技能形态 = 无根 AGENTS.md / README.md（项目入口文件不进技能）
 if [ ! -f "$KIT_DIR/AGENTS.md" ] || [ ! -f "$KIT_DIR/README.md" ]; then
@@ -2600,7 +2601,7 @@ if grep -qE "$F5_PAT" "$SKILLS_TPL/AGENTS.md.tmpl"; then
 else
   ok "F5 入口模板无 DISPATCH 细则内联（精简为指针）"
 fi
-# 指针必须存在：入口指向技能 SKILL.md 与 DISPATCH.md
+# 指针必须存在：入口指向流程技能
 if grep -q '技能库' "$SKILLS_TPL/AGENTS.md.tmpl" \
   && [ -f "$SKILLS_DIR/cross-project-dispatch/SKILL.md" ] \
   && [ -f "$SKILLS_DIR/team-flow/SKILL.md" ]; then

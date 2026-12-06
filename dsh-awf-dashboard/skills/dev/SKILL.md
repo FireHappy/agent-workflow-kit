@@ -2,12 +2,21 @@
 name: dev
 description: agent-workflow 功能开发流程（认领→方案→实现→验证→Review→归档）：任务认领、状态机流转、验证与收尾规范。
 whenToUse: 用户要求开发/重构/优化功能、启动 DEV-xxx 任务、或需按 agent-workflow 状态机推进开发任务时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-04
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, adherence_rate, rework_rate, verification_rate, user_reminders
 ---
 
 # agent-workflow · 功能开发（技能）
 
 > 由 agent-workflow-scaffold 主技能路由加载（AGENTS.md 开工顺序按任务类型强制加载本技能）。
-> 项目内无 workflow 副本：本技能是实体目录（install.sh copy 安装），更新重跑 `./install.sh`。
+> 项目内无 workflow 副本：本技能是 `~/.agents/skills/dev` 指向的唯一技能源，更新后按安装流程刷新技能入口。
+> 共同生命周期与三档任务入口见 `agent-workflow-scaffold/references/workflow-contract.md`。
 > 路径约定：以下 `tasks/`、`memory/`、`skills/`、`project.yaml` 均为目标项目 `agent-workflow/` 下的相对路径。
 
 ## 适用场景

@@ -2,6 +2,14 @@
 name: upgrade
 description: agent-workflow 升级已有项目的工作流（awf upgrade）：定位/预览/执行/修复/提交，保留项目事实与账本历史；升级判定 = 骨架版本差量（FRAMEWORK_VERSION），技能更新不需升级项目。
 whenToUse: 项目仍用旧版 agent-workflow 框架、需升级/整理工作流、批量升级多个登记项目时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-06
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, upgrade_success_rate, migration_failure_rate, rollback_rate, user_reminders
 ---
 
 # agent-workflow · 升级（技能）
@@ -23,14 +31,14 @@ whenToUse: 项目仍用旧版 agent-workflow 框架、需升级/整理工作流�
 - **技能版本 Skill-Version** = `agent-workflow/VERSION`：每次发版 bump（semver）；插件显示、技能实体安装消费。
 - **骨架版本 Framework-Version** = `agent-workflow/FRAMEWORK_VERSION`：固定路径，仅骨架契约（bin/awf、AGENTS.md.tmpl、project.yaml.tmpl、账本结构、check 门禁、pre-commit、README.md 骨架文件）变化时 bump。
 - **升级判定 = 骨架版差量**：目标 `agent-workflow/FRAMEWORK_VERSION` 与源相同 → 默认跳过（打印「骨架已最新」后退出，不复制、不跑 bootstrap/check；`--force` 可强制刷新框架文件）；不同/缺失 → 复制骨架 + 登记目标骨架版。
-- **技能更新不需升级项目**：技能更新只发生在技能实体（重跑 `./install.sh`），项目零升级；upgrade 不再把 kit 技能版写目标版本锚点（`version_file` 指向的文件由项目自身发版流程维护）。
+- **技能更新不需升级项目**：技能源通过 `~/.agents/skills/*` 软链生效，项目零升级。仅在安装入口或链接失效时运行 `./install.sh`。upgrade 不再把 kit 技能版写目标版本锚点（`version_file` 指向的文件由项目自身发版流程维护）。
 - **存量迁移**：未登记骨架版本（缺 `agent-workflow/FRAMEWORK_VERSION`）的项目，upgrade 视为「迁移补写」，复制骨架并写目标骨架版；`awf check` 对缺失项目给软提示（不阻塞）。
 
 ## 什么时候用
 
 - 项目仍在用旧版骨架（`check` 提示入口过期 / 模板漂移 / 校验规则不符，或目标骨架版落后）
 - 批量升级多个项目：**每个目标项目在自己的工作区会话里执行**，调度方不代写（见技能 `skills/cross-project-dispatch/SKILL.md` 的「任务路由」——团队不承载跨仓库任务）
-- **不要用**：项目完全没有 agent-workflow（→ `awf init`）；只想改某份工作流内容（→ 直接编辑该项目文件）；只是技能更新（→ 重跑 `./install.sh`，项目无需升级）
+- **不要用**：项目完全没有 agent-workflow（→ `awf init`）；只想改某份工作流内容（→ 直接编辑该项目文件）；只是技能更新（→ 修改技能源，项目无需升级）
 
 ## 显式步骤
 
@@ -127,6 +135,6 @@ cd <项目目录> && ~/.agents/skills/agent-workflow-scaffold/bin/awf status    
 
 - 项目内不再有 `agent-workflow/workflows/` 目录：流程细节全部在技能 agent-workflow-scaffold（`skills/` 各流程技能），AGENTS.md 路由内联状态机 + 强制加载技能即流程入口。
 - 存量项目（带 workflows/ 副本）：`./bin/awf upgrade <项目> --slim` 清理副本迁移到技能化形态（细节已在技能，副本不再需要）。
-- 骨架版本（`agent-workflow/FRAMEWORK_VERSION`）只管 bin/awf、AGENTS.md.tmpl、账本结构等稳定契约；流程细节更新只改技能仓库（重跑 install.sh 更新技能实体），项目零升级（DEV-205：技能版 = `agent-workflow/VERSION` 与骨架版解耦）。
+- 骨架版本（`agent-workflow/FRAMEWORK_VERSION`）只管 bin/awf、AGENTS.md.tmpl、账本结构等稳定契约。流程细节更新只改技能源，项目零升级（DEV-205：技能版 = `agent-workflow/VERSION` 与骨架版解耦）。
 
 ---

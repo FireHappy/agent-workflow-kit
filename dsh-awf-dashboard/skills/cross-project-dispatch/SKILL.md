@@ -2,6 +2,14 @@
 name: cross-project-dispatch
 description: agent-workflow 跨项目派发流程（Codex 本地项目原生线程优先，DSH 回退）：G1-G4 门→派发→回执→核验→归档。
 whenToUse: 用户要求把任务交给另一个项目、跨仓库协作、目标仓库≠当前工作区、或需 awf-dispatch 派发与回执管理时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-04
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, gate_pass_rate, receipt_rate, delivery_failure_rate, user_reminders
 ---
 
 # agent-workflow · 跨项目派发（技能）

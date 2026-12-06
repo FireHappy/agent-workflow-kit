@@ -21,6 +21,7 @@ DISPATCH_CLI="$DISPATCH_IMPL"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export DSH_AGENTS_HOME="$TMP/agents"
+export DSH_HOME="$TMP/dsh"
 
 # DEV-186 形态检测：技能形态 = 无根 AGENTS.md / README.md（项目入口文件不进技能）
 if [ ! -f "$KIT_DIR/AGENTS.md" ] || [ ! -f "$KIT_DIR/README.md" ]; then
@@ -2296,12 +2297,36 @@ cat > "$PROJ/agent-workflow/tasks/dev/current/DEV-001.md" <<'EOF'
 | 优先级 | P1 |
 | 状态 | active |
 | Owner | agent |
+| 路由 | full |
 
 ### 下一步
 继续。
 EOF
 ( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
 ( cd "$PROJ" && ./agent-workflow/check_workflow.sh >/dev/null ) && ok "补齐后 check 通过" || bad "补齐后 check 未通过"
+
+# DEV-246：路由记录与技能事件记录
+( cd "$PROJ" && "$SKILLS_BIN" route DEV-001 --mode full --skill dev --reason "多文件变更" --outcome "进入 current" >/dev/null )
+( cd "$PROJ" && "$SKILLS_BIN" skill-event dev --event trigger --task-id DEV-001 --note "技能已触发" >/dev/null )
+grep -q 'mode=full.*task_id=DEV-001.*skill=dev' "$PROJ/agent-workflow/tasks/routing.log" \
+  && ok "DEV-246 awf route 写入结构化记录" || bad "DEV-246 awf route 未写入结构化记录"
+grep -q 'skill=dev.*event=trigger.*task_id=DEV-001' "$PROJ/agent-workflow/tasks/skill-usage.log" \
+  && ok "DEV-246 awf skill-event 写入使用记录" || bad "DEV-246 awf skill-event 未写入使用记录"
+cp "$PROJ/agent-workflow/tasks/dev/current/DEV-001.md" "$PROJ/agent-workflow/tasks/dev/current/DEV-001.route-backup"
+grep -v '^| 路由 |' "$PROJ/agent-workflow/tasks/dev/current/DEV-001.route-backup" > "$PROJ/agent-workflow/tasks/dev/current/DEV-001.md"
+if ( cd "$PROJ" && "$SKILLS_BIN" check >/dev/null 2>&1 ); then
+  bad "DEV-246 check 未发现 current 任务缺少路由字段"
+else
+  ok "DEV-246 check 发现 current 任务缺少路由字段"
+fi
+mv "$PROJ/agent-workflow/tasks/dev/current/DEV-001.route-backup" "$PROJ/agent-workflow/tasks/dev/current/DEV-001.md"
+( cd "$PROJ" && "$SKILLS_BIN" route DEV-001 --mode light --skill dev --reason "故意制造不一致记录" >/dev/null )
+if ( cd "$PROJ" && "$SKILLS_BIN" check >/dev/null 2>&1 ); then
+  bad "DEV-246 check 未发现路由模式不一致"
+else
+  ok "DEV-246 check 发现路由模式不一致"
+fi
+( cd "$PROJ" && "$SKILLS_BIN" route DEV-001 --mode full --skill dev --reason "恢复有效路由记录" >/dev/null )
 
 # 6. 事实文件变更 → 入口过期 → bootstrap 修复
 sed -i '' 's|^purpose:.*|purpose: 变更后的定位|' "$PROJ/agent-workflow/project.yaml" 2>/dev/null \
@@ -2530,7 +2555,7 @@ if grep -qE "$F5_PAT" "$SKILLS_TPL/AGENTS.md.tmpl"; then
 else
   ok "F5 入口模板无 DISPATCH 细则内联（精简为指针）"
 fi
-# 指针必须存在：入口指向技能 SKILL.md 与 DISPATCH.md
+# 指针必须存在：入口指向流程技能
 if grep -q '技能库' "$SKILLS_TPL/AGENTS.md.tmpl" \
   && [ -f "$SKILLS_DIR/cross-project-dispatch/SKILL.md" ] \
   && [ -f "$SKILLS_DIR/team-flow/SKILL.md" ]; then

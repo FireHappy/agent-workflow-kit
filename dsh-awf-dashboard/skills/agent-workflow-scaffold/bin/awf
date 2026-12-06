@@ -103,7 +103,7 @@ awf — agent workflow framework
       在目标目录生成 agent-workflow/ 框架与仓库根 AGENTS.md。
       --role 能力自述（一句话）写入 project.yaml 的 role 字段作为 worker 名牌，
              init 即带能力定义；缺省保留空 role 键，可稍后在 project.yaml 补充。
-      --keep-docs  已存在的 README.md 与 workflows/*.md 不覆盖（迁移旧项目用）。
+      --keep-docs  已存在的 README.md 与旧 workflows/*.md 不覆盖（迁移旧项目用）。
       --no-register 不写入全局索引（默认自动登记，便于跨项目检索）。
       --gitignore  把本机私有工作流写入目标 .gitignore（/agent-workflow/、
              /AGENTS.md、/CLAUDE.md，根锚定；幂等）——团队项目不想把私有
@@ -140,6 +140,18 @@ awf — agent workflow framework
         - 时间 · 类型 · @谁 · 说明
       只增不改；文档无该节时自动补。ID 缺省时仅在恰有一个进行中任务时推断。
       已归档（done/）任务拒绝追加。`awf log --help` 看完整用法。
+
+  awf route [<任务ID>] --mode direct|light|full --reason 原因
+            [--skill 技能] [--outcome 结果]
+      记录首次副作用前的任务路由判断。direct 适用于只读单动作，
+      light 适用于低风险小范围变更，full 适用于需要完整工作流的任务。
+      记录写入 agent-workflow/tasks/routing.log；有 current 任务时，
+      新任务的 `路由` 字段会要求对应的有效路由记录。
+
+  awf skill-event <技能> --event trigger|complete|skip|friction|failure
+             --note 说明 [--task-id ID]
+      记录技能触发、完成、跳过、摩擦或失败事件，供 skill-evolution 汇总使用。
+      记录写入 agent-workflow/tasks/skill-usage.log。
 
   awf verify [<ID>] [--dry-run] [--cmd 命令] [--note 说明]
       可执行校验（Script 节点，确定性、无 AI）：按任务块 `验证` 字段执行；
@@ -180,7 +192,7 @@ awf — agent workflow framework
   awf upgrade [目录] [--dry-run] [--force]
       升级已有项目的 agent-workflow 框架到当前 kit 版本（一等操作）：
       复制骨架文件（templates/AGENTS.md.tmpl、
-      README.md、workflows/*.md、check_workflow.sh 兼容入口）→ bootstrap
+      README.md、check_workflow.sh 兼容入口）→ bootstrap
       刷新 AGENTS.md 入口 → check 校验；保留 project.yaml、tasks/**、
       memory/** 与账本历史。旧账本格式问题（归档块缺「状态」、
       旧英文表头 | Status |）由 check 输出修复指引。
@@ -839,7 +851,7 @@ EOF
   say "  agent-workflow/"
   say "  ├── project.yaml             项目事实（唯一输入）"
   say "  ├── README.md                规范正文"
-  say "  ├── workflows/               dev / debug / docs / review / cross-project / release"
+  say "  ├── skills/                  由全局技能库提供流程细节"
   say "  ├── tasks/                   任务账本（todo/current/done + status）"
   say "  ├── memory/                  cache / history"
   say "  ├── bin/awf                  bootstrap / check / status"
@@ -1051,6 +1063,219 @@ check_current_file() {
     }
     END { flush(); exit (bad > 0 ? 1 : 0) }
   ' FS='|' "$f"
+}
+
+# 路由记录（DEV-246）：每个 current 任务必须有一次可复核的三档入口判断。
+route_usage() {
+  cat <<'EOF'
+用法：awf route [<任务ID>] --mode direct|light|full --reason 原因
+             [--skill 技能] [--outcome 结果]
+
+记录首次副作用前的任务路由判断，追加到 agent-workflow/tasks/routing.log。
+任务 ID 可省略，用于只读或尚未建账的 direct/light 判断；full 任务应填写 ID。
+EOF
+}
+
+cmd_route() {
+  local root task_id="" mode="" reason="" skill="-" outcome="recorded"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --mode) [ $# -ge 2 ] || die "--mode 缺少值"; mode="$2"; shift 2 ;;
+      --mode=*) mode="${1#*=}"; shift ;;
+      --reason) [ $# -ge 2 ] || die "--reason 缺少值"; reason="$2"; shift 2 ;;
+      --reason=*) reason="${1#*=}"; shift ;;
+      --skill) [ $# -ge 2 ] || die "--skill 缺少值"; skill="$2"; shift 2 ;;
+      --skill=*) skill="${1#*=}"; shift ;;
+      --outcome) [ $# -ge 2 ] || die "--outcome 缺少值"; outcome="$2"; shift 2 ;;
+      --outcome=*) outcome="${1#*=}"; shift ;;
+      -h|--help) route_usage; return 0 ;;
+      -*) die "未知参数：$1（用法见 awf route --help）" ;;
+      *) [ -z "$task_id" ] || die "只能指定一个任务 ID"; task_id="$1"; shift ;;
+    esac
+  done
+
+  case "$mode" in
+    direct|light|full) ;;
+    *) route_usage >&2; die "--mode 必须是 direct、light 或 full" ;;
+  esac
+  [ -n "$reason" ] || die "缺少 --reason，说明为什么选择该入口"
+  if [ "$mode" = "full" ] && [ -z "$task_id" ]; then
+    die "完整工作流必须指定任务 ID"
+  fi
+  if [ "$mode" = "full" ] && [ "$skill" = "-" ]; then
+    die "完整工作流必须指定 --skill，记录实际加载的流程技能"
+  fi
+  if [ -n "$task_id" ]; then
+    printf '%s' "$task_id" | grep -Eq '^[A-Z]+-[0-9]+$' || die "任务 ID 非法：$task_id"
+  else
+    task_id="-"
+  fi
+
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+  mkdir -p agent-workflow/tasks
+  reason="$(printf '%s' "$reason" | tr '\t\r\n' '   ')"
+  skill="$(printf '%s' "$skill" | tr '\t\r\n' '   ')"
+  outcome="$(printf '%s' "$outcome" | tr '\t\r\n' '   ')"
+  printf '%s | mode=%s | task_id=%s | skill=%s | reason=%s | outcome=%s\n' \
+    "$(now)" "$mode" "$task_id" "$skill" "$reason" "$outcome" \
+    >> agent-workflow/tasks/routing.log
+  say "已记录路由：mode=$mode task_id=$task_id skill=$skill"
+}
+
+check_route_records() {
+  local route_file="agent-workflow/tasks/routing.log" t b f id line mode declared rc=0
+  local current_count=0
+  for t in dev debug docs; do
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      id="$(task_id "$f")"
+      declared="$(task_field "$f" 路由)"
+      if [ -z "$declared" ]; then
+        if [ -f "$route_file" ]; then
+          say "FAIL  $t [$id] 缺少字段：路由（已启用路由记录后，current 任务必须填写 direct、light 或 full）"
+          rc=$((rc + 1))
+        else
+          say "WARN  $t [$id] 缺少字段：路由（新任务应填写 direct、light 或 full）"
+        fi
+        continue
+      fi
+      current_count=$((current_count + 1))
+      case "$declared" in
+        direct|light|full) ;;
+        *)
+          say "FAIL  $t [$id] 路由字段非法：$declared（应为 direct/light/full）"
+          rc=$((rc + 1))
+          continue
+          ;;
+      esac
+      line=""
+      [ -f "$route_file" ] && line="$(grep -F "| task_id=$id |" "$route_file" | tail -n 1 || true)"
+      if [ -z "$line" ]; then
+        say "FAIL  $t [$id] 缺少路由记录（先运行 awf route $id --mode full|light --reason \"...\"）"
+        rc=$((rc + 1))
+        continue
+      fi
+      mode="$(printf '%s\n' "$line" | sed -n 's/.*| mode=\([^|]*\) |.*/\1/p')"
+      case "$mode" in
+        direct|light|full) ;;
+        *) say "FAIL  $t [$id] 路由记录 mode 非法：${mode:-空}（应为 direct/light/full）"; rc=$((rc + 1)) ;;
+      esac
+      if [ "$mode" != "$declared" ]; then
+        say "FAIL  $t [$id] 路由记录与任务字段不一致：字段=$declared，记录=$mode"
+        rc=$((rc + 1))
+      fi
+    done < <(ledger_task_files "$t" current)
+  done
+  if [ "$current_count" -gt 0 ] && [ ! -f "$route_file" ]; then
+    say "FAIL  current 任务存在但缺少 agent-workflow/tasks/routing.log"
+    rc=$((rc + 1))
+  fi
+  return "$rc"
+}
+
+skill_event_usage() {
+  cat <<'EOF'
+用法：awf skill-event <技能> --event trigger|complete|skip|friction|failure
+             --note 说明 [--task-id ID]
+
+记录技能使用结果，追加到 agent-workflow/tasks/skill-usage.log。
+EOF
+}
+
+cmd_skill_event() {
+  local skill="" event="" note="" task_id="-" root
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --event) [ $# -ge 2 ] || die "--event 缺少值"; event="$2"; shift 2 ;;
+      --event=*) event="${1#*=}"; shift ;;
+      --note) [ $# -ge 2 ] || die "--note 缺少值"; note="$2"; shift 2 ;;
+      --note=*) note="${1#*=}"; shift ;;
+      --task-id) [ $# -ge 2 ] || die "--task-id 缺少值"; task_id="$2"; shift 2 ;;
+      --task-id=*) task_id="${1#*=}"; shift ;;
+      -h|--help) skill_event_usage; return 0 ;;
+      -*) die "未知参数：$1（用法见 awf skill-event --help）" ;;
+      *) [ -z "$skill" ] || die "只能指定一个技能名"; skill="$1"; shift ;;
+    esac
+  done
+  printf '%s' "$skill" | grep -Eq '^[a-z0-9][a-z0-9-]*$' || die "技能名非法：${skill:-空}"
+  case "$event" in
+    trigger|complete|skip|friction|failure) ;;
+    *) skill_event_usage >&2; die "--event 必须是 trigger、complete、skip、friction 或 failure" ;;
+  esac
+  [ -n "$note" ] || die "缺少 --note，说明使用结果或摩擦点"
+  if [ "$task_id" != "-" ]; then
+    printf '%s' "$task_id" | grep -Eq '^[A-Z]+-[0-9]+$' || die "任务 ID 非法：$task_id"
+  fi
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+  note="$(printf '%s' "$note" | tr '\t\r\n' '   ')"
+  mkdir -p agent-workflow/tasks
+  printf '%s | skill=%s | event=%s | task_id=%s | note=%s\n' \
+    "$(now)" "$skill" "$event" "$task_id" "$note" \
+    >> agent-workflow/tasks/skill-usage.log
+  say "已记录技能事件：skill=$skill event=$event task_id=$task_id"
+}
+
+check_skill_metadata() {
+  local f skill lifecycle owner introduced reviewed review_after successor retirement_reason metrics rc=0 skill_rc
+  [ -d "dsh-awf-dashboard/skills" ] || return 0
+  for f in dsh-awf-dashboard/skills/*/SKILL.md; do
+    [ -f "$f" ] || continue
+    skill_rc=0
+    skill="$(basename "$(dirname "$f")")"
+    lifecycle="$(sed -n 's/^lifecycle:[[:space:]]*//p' "$f" | head -n 1)"
+    owner="$(sed -n 's/^owner:[[:space:]]*//p' "$f" | head -n 1)"
+    introduced="$(sed -n 's/^introduced:[[:space:]]*//p' "$f" | head -n 1)"
+    reviewed="$(sed -n 's/^last_reviewed:[[:space:]]*//p' "$f" | head -n 1)"
+    review_after="$(sed -n 's/^review_after:[[:space:]]*//p' "$f" | head -n 1)"
+    successor="$(sed -n 's/^successor:[[:space:]]*//p' "$f" | head -n 1)"
+    retirement_reason="$(sed -n 's/^retirement_reason:[[:space:]]*//p' "$f" | head -n 1)"
+    metrics="$(sed -n 's/^metrics:[[:space:]]*//p' "$f" | head -n 1)"
+    if [ -z "$lifecycle" ] || [ -z "$owner" ] || [ -z "$introduced" ] || \
+       [ -z "$reviewed" ] || [ -z "$review_after" ] || [ -z "$successor" ] || [ -z "$metrics" ]; then
+      say "FAIL  skill [$skill] 生命周期元数据不完整（需 lifecycle/owner/introduced/last_reviewed/review_after/successor/retirement_reason/metrics）"
+      rc=$((rc + 1))
+      skill_rc=$((skill_rc + 1))
+      continue
+    fi
+    if [ -z "$retirement_reason" ]; then
+      say "FAIL  skill [$skill] 生命周期元数据不完整（需 retirement_reason，可填 null）"
+      rc=$((rc + 1))
+      skill_rc=$((skill_rc + 1))
+    fi
+    case "$lifecycle" in
+      active|experimental|deprecated|retired) ;;
+      *)
+        say "FAIL  skill [$skill] lifecycle 非法：$lifecycle"
+        rc=$((rc + 1))
+        skill_rc=$((skill_rc + 1))
+        ;;
+    esac
+    for value in "$introduced" "$reviewed" "$review_after"; do
+      if ! printf '%s' "$value" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+        say "FAIL  skill [$skill] 生命周期日期非法：$value"
+        rc=$((rc + 1))
+        skill_rc=$((skill_rc + 1))
+      fi
+    done
+    [ "$lifecycle" = retired ] && [ "$successor" = null ] && \
+      say "WARN  skill [$skill] 已退役但未填写 successor（若确无替代可保留 null）"
+    if [ "$lifecycle" = retired ] && [ "$retirement_reason" = null ]; then
+      say "FAIL  skill [$skill] 已退役但未填写 retirement_reason"
+      rc=$((rc + 1))
+      skill_rc=$((skill_rc + 1))
+    fi
+    if [ "$skill_rc" -eq 0 ]; then
+      case "$lifecycle" in active|experimental|deprecated|retired)
+        if printf '%s\n' "$introduced" "$reviewed" "$review_after" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+          say "ok    skill [$skill] 生命周期元数据完整"
+        fi
+        ;;
+      esac
+    fi
+  done
+  return "$rc"
 }
 
 # 生成 status 区块内容（含 当前进行中 / 待处理 / 最近完成）到 $1
@@ -1332,6 +1557,18 @@ agent-workflow/tasks/docs/done/README.md
     printf '%s\n' "$out" | grep -v '^$' || true
   done
 
+  # DEV-246：统一任务入口与技能生命周期元数据
+  out="$(check_route_records || true)"
+  if printf '%s' "$out" | grep -q 'FAIL'; then
+    fails=$((fails + $(printf '%s\n' "$out" | grep -c '^FAIL' || true)))
+  fi
+  printf '%s\n' "$out" | grep -v '^$' || true
+  out="$(check_skill_metadata || true)"
+  if printf '%s' "$out" | grep -q 'FAIL'; then
+    fails=$((fails + $(printf '%s\n' "$out" | grep -c '^FAIL' || true)))
+  fi
+  printf '%s\n' "$out" | grep -v '^$' || true
+
   # F2：status.md 新鲜度（账本改动后必须 awf status 刷新）
   if out="$(check_status_fresh)"; then
     printf '%s\n' "$out" | grep -v '^$' || true
@@ -1498,6 +1735,7 @@ release_write_current() {
     printf '| 修改范围 | 版本锚点（project.yaml 的 version_file，默认根 VERSION）/ CHANGELOG.md / 生成副本 / 账本 |\n'
     printf '| 分支/工作区 | N/A |\n'
     printf '| 依赖 | 无 |\n'
+    printf '| 路由 | full |\n'
     printf '| 最近更新 | %s |\n\n' "$(today)"
     printf '### 目标\n一键发版装配 %s。\n\n' "$VERSION"
     printf '### 验收标准\n- [ ] ./agent-workflow/check_workflow.sh 通过\n- [ ] bash test/smoke.sh 通过\n\n'
@@ -1750,7 +1988,7 @@ upgrade_usage() {
 DEV-205 双版本模型：升级判定 = 骨架版本（agent-workflow/FRAMEWORK_VERSION）差量——
 目标骨架版与源相同 → 默认跳过（打印「骨架已最新」后退出，不复制、不跑 bootstrap/check，
 --force 可强制刷新框架文件）；不同/缺失 → 复制骨架 + 登记目标骨架版。技能更新只在
-技能实体（install.sh 重装），不需升级项目；upgrade 不再把 kit 技能版写目标版本锚点。
+技能源通过 ~/.agents/skills/ 软链生效，不需升级项目；仅在安装入口或链接失效时运行 install.sh。
 
 v1.2.0 彻底技能化：完整流程细节在技能 agent-workflow-scaffold（skills/ 各流程技能），
 项目内无 workflows/ 副本——AGENTS.md 路由内联状态机 + 强制加载技能即流程入口。
@@ -2445,8 +2683,9 @@ cmd_verify() {
       summary="$(printf '%s\n' "$out" | tail -n 3 | tr '\n' ' ' | tr -s ' ')"
     fi
   fi
+  summary="$(printf '%s' "$summary" | sed 's/[[:space:]]*$//')"
   [ -n "$summary" ] || summary="（无输出）"
-  [ -n "$note" ] && summary="$note：$summary"
+  [ -n "${note:-}" ] && summary="${note}：$summary"
 
   # 3) 追加 `### Verification` 记录：优先插到已有该节末尾；
   #    否则插到 `### Execution Log` 之前；都没有则文末补节。
@@ -2786,6 +3025,8 @@ main() {
     check)     cmd_check "$@" ;;
     status)    cmd_status ;;
     log)       cmd_log "$@" ;;
+    route)     cmd_route "$@" ;;
+    skill-event) cmd_skill_event "$@" ;;
     verify)    cmd_verify "$@" ;;
     inbox)     cmd_inbox "$@" ;;
     validate)  cmd_validate "$@" ;;
@@ -2797,7 +3038,7 @@ main() {
     upgrade)     cmd_upgrade "$@" ;;
     install-hooks) cmd_install_hooks "$@" ;;
     ""|-h|--help|help) usage ;;
-    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / verify / inbox / validate / register / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
+    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
   esac
 }
 

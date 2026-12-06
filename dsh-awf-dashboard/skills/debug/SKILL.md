@@ -2,12 +2,21 @@
 name: debug
 description: agent-workflow 问题排查流程（认领→诊断→证据→假设→修复→归档）：崩溃/报错/行为异常的排查方法论与回归验证。
 whenToUse: 用户报告崩溃/报错/行为异常、启动 DEBUG-xxx 排查任务、或需先证据后结论的排查流程时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-04
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, adherence_rate, time_to_root_cause, rework_rate, user_reminders
 ---
 
 # agent-workflow · 问题排查（技能）
 
 > 由 agent-workflow-scaffold 主技能路由加载（AGENTS.md 开工顺序按任务类型强制加载本技能）。
-> 项目内无 workflow 副本：本技能是实体目录（install.sh copy 安装），更新重跑 `./install.sh`。
+> 项目内无 workflow 副本：本技能是 `~/.agents/skills/debug` 指向的唯一技能源，更新后按安装流程刷新技能入口。
+> 共同生命周期与三档任务入口见 `agent-workflow-scaffold/references/workflow-contract.md`。
 > 路径约定：以下 `tasks/`、`memory/`、`skills/`、`project.yaml` 均为目标项目 `agent-workflow/` 下的相对路径。
 
 ## 适用场景

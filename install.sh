@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 单源技能安装：~/.agents/skills/ 是唯一输出目录，实际源是插件仓库。
 # 保留 copy 参数仅为兼容旧命令；现在 copy 也按 link 处理，不再生成技能副本。
-# 其他 agent 通过 ~/.agents/skills/ 使用技能；更新技能重跑 ./install.sh 即可。
+# 其他 agent 通过 ~/.agents/skills/ 使用技能；初次安装或链接失效时运行 ./install.sh。
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"

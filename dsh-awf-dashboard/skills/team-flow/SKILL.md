@@ -2,6 +2,14 @@
 name: team-flow
 description: agent-workflow 团队执行流程（AgentTeams 适配）：三轨（docs/dev/debug）、质量合同、两级复核与队长职责。
 whenToUse: 任务需多角色/多会话协办、可并行拆分、需独立复核，或按 AgentTeams 三轨组织团队执行时——自动加载本技能。
+lifecycle: active
+owner: agent-workflow-kit
+introduced: 2026-11-08
+last_reviewed: 2026-12-06
+review_after: 2027-01-06
+successor: null
+retirement_reason: null
+metrics: trigger_rate, decomposition_success_rate, coordination_overhead, team_rework_rate, user_reminders
 ---
 
 # agent-workflow · 团队执行（技能）
@@ -11,11 +19,11 @@ whenToUse: 任务需多角色/多会话协办、可并行拆分、需独立复�
 
 ## 团队协作（可选）
 
-目标 harness 支持多角色/多会话时，可按三条轨道组织团队（docs / dev / debug）；完整流程见下节。`awf-dispatch --team` 可在任务包尾部附加拆分建议，插件不可用时自动降级为普通会话。本技能不依赖任何团队插件，本节只在目标 harness 具备该能力时生效。
+目标 harness 支持多角色/多会话时，可按三条轨道组织当前工作区内的团队（docs / dev / debug）。本技能不依赖任何团队插件，本节只在目标 harness 具备该能力时生效。
 
 > 本文件随 `agent-workflow-scaffold` 技能分发（仓库根即技能目录），但不进入 `templates/`、不随 `awf init` 写进每个新项目——由使用方按需采用。
-> 主规范仍是 `agent-workflow/README.md` 与 `agent-workflow/workflows/*.md`；本文件只规定"什么时候、怎么把主线流程交给团队"。
-> 三条轨道直接对应 `workflows/docs.md`、`workflows/dev.md`、`workflows/debug.md`，不另立规范。
+> 主规范仍是 `agent-workflow/README.md`、共享生命周期契约和各流程技能。本文件只规定当前工作区内什么时候、怎么把主线交给团队。
+> 三条轨道分别加载 `docs/SKILL.md`、`dev/SKILL.md`、`debug/SKILL.md`，不复制生命周期规则。
 
 ## 0. 与账本的关系：先登记，再建队
 
@@ -41,7 +49,7 @@ whenToUse: 任务需多角色/多会话协办、可并行拆分、需独立复�
 
 ### 轨道 A：docs（文档 / 契约）
 
-适用 `workflows/docs.md`。
+适用 `docs/SKILL.md`。
 
 ```text
 docs（撰写）
@@ -55,7 +63,7 @@ docs（撰写）
 
 ### 轨道 B：dev（功能开发，默认主力）
 
-适用 `workflows/dev.md`（review 子流程见 `workflows/review.md`）。
+适用 `dev/SKILL.md`（review 子流程见 `review/SKILL.md`）。
 
 ```text
 docs（设计/契约，可裁剪）
@@ -70,7 +78,7 @@ docs（设计/契约，可裁剪）
 
 ### 轨道 C：debug（缺陷 / 异常）
 
-适用 `workflows/debug.md`。核心是假设可证伪，不是堆日志。
+适用 `debug/SKILL.md`。核心是假设可证伪，不是堆日志。
 
 ```text
 hypothesis-a（假设 1 验证）┐
@@ -83,43 +91,9 @@ hypothesis-b（假设 2 验证）┤─> fix（根因修复 + 回归）
 - 硬性要求：每条假设写「假设 / 证据 / 证伪方法 / 结果」；根因未明确不得大范围改代码；verify 要跑**相关回归**而不只是原复现
 - 账本：`tasks/debug/`，ID `DEBUG-xxx`
 
-## 派发：跨项目（cross-project，不建队承载）
+## 跨项目边界
 
-跨项目派发**不由团队承载**：派发动作的实质就是在主会话里执行 `awf-dispatch`，在目标项目工作区**启动一个子代理会话**，由目标 agent 按自己的 AGENTS.md 与工作流独立完成并回执。**没有 captain / dispatcher 成员层**；团队只保留本工作区内的并行拆分用途（§2 三轨）。多条派发轨道只决定「目标项目内部要不要拆」，本节只规定「谁派、谁等、谁汇总」——都是主线自己。
-
-### 派发动作
-
-1. 主线登记本仓库账本（`agent-workflow/tasks/<type>/current.md`，见 §0），写票据 `.dispatch/tasks/<项目>-<ID>-<slug>.md`——**只含 用户意图 / 硬约束 / 验收标准 / 路由裁决**，不写执行步骤、不做前置侦察（模板见 `docs/dispatch.md` 任务包模板）
-2. 主线执行 `awf-dispatch <目标> <票据>`：**默认异步**，创建/复用目标工作区会话、发送任务后立即返回会话 ID，**主会话不被钉住**
-3. 需要本回合结果/落地确认时显式加 `--wait --timeout <秒>`；不加时稍后回到图形界面会话查看目标 agent 的任务包五项回执
-4. 收尾：主线写 `.dispatch/log.md`、更新本仓库账本、归档票据、本地 commit
-
-### 多目标与依赖
-
-- **多目标（无依赖，并行）**：多次 `awf-dispatch` 即并行（默认异步互不阻塞）；需要结果时调度方各自加 `--wait`，或稍后回到各会话查看；按回执到达顺序汇总。
-- **有依赖**：上游回执「成功 + 目标 commit 已落地」后，主线才派下游；依赖关系写在主线的分解里，不写在票据里让目标方猜。
-
-### 失败与超时
-
-`--wait` 退出码供调度方（主线）决策：
-
-| 退出码 | 含义 | 调度方处理 |
-|---|---|---|
-| 0 | 派发/等待正常结束（`--wait` 时回合已结束**且已落地**；**不代表任务成功**） | 按任务包五项核对目标回执，再进账本 |
-| 2 | 前置门不过 / 派发失败（缺工作流、缺工作区、写者冲突、用法错误） | 按提示补门（`awf init` / `--add-workspace` / 等写者），或改派、降级 handoff |
-| 3 | `--wait` 超时：回合未结束（会话仍在运行），或回合已结束但任务未落地（无 commit/未归档） | 不杀会话；回图形界面看进度，决定续等（重派并加大 `--timeout`；同名会话重派还需 `--force`）、`--session` 续跑或改派 |
-| 4 | 疑似僵尸会话：回合 <5s 即时结束且零输出零工具调用 | 用 `--new` 重派或在图形界面重开会话；不要继续在同一会话上续跑空回合 |
-| 5 | headless 进程非零退出（执行失败；独立于 3 的超时/未落地） | 按 headless 输出文件排查目标侧错误后重派 |
-| 1 | 未预期异常 | 保留输出，原样回执；不静默重试 |
-
-- 重试、改派、降级（无人值守 / handoff，具体命令与语义见 `docs/dispatch.md`）由调度方决定；无人值守需用户明确同意，不得自行降级。
-- 目标回执「阻塞」时原样转述阻塞点，调度方不替目标改代码。
-- 目标项目内部若有团队能力，是否拆队由**目标方**决定，本仓库不代开第二层团队。
-
-### 豁免与成本
-
-- 单行修改、只读查询、跑一次校验：直接做或直接派发，不建队（派发本身就不建队承载），回复里说明即可。
-- 需要有人专门盯 `--wait` 回合结果的场景（无人值守 / CI）：可用后台任务或子代理执行 `awf-dispatch --wait`，但这只是把「等待」动作放到后台，不是「派发即建队」。
+跨项目任务由 `cross-project-dispatch/SKILL.md` 承载。本技能只负责当前工作区内的本地团队拆分、成员协作、质量合同和队长收尾。
 
 ---
 
@@ -150,7 +124,7 @@ hypothesis-b（假设 2 验证）┤─> fix（根因修复 + 回归）
 
 ```sh
 bash test/smoke.sh            # 新增功能必须带新断言
-python3 -m py_compile skills/cross-project-dispatch/scripts/awf-dispatch
+python3 -c 'import os; from pathlib import Path; p=Path(os.environ.get("AGENTS_HOME", str(Path.home()/".agents")))/"skills/cross-project-dispatch/scripts/awf-dispatch"; compile(p.read_text(encoding="utf-8"), str(p), "exec")'
 bash -n bin/awf test/smoke.sh
 ./agent-workflow/check_workflow.sh
 git diff --check
@@ -168,10 +142,10 @@ git diff --check
 
 | 场景 | 用谁的测试 | 含什么 |
 |---|---|---|
-| kit 自身开发（改 bin/awf、awf-dispatch、templates） | **kit 的 smoke + check_workflow** + py_compile/bash -n | 新功能必须自带断言进 smoke |
-| 目标项目一般任务（升级框架/业务功能，经派发） | **目标项目自己的 check_workflow** + 任务包验收 + 目标自己的测试（如有单测） | **不跑 kit 的 smoke**——它是框架测试，与目标业务无关 |
+| 当前工作区的 kit 开发 | **kit 的 smoke + check_workflow** + py_compile/bash -n | 新功能必须自带断言进 smoke |
+| 目标仓库任务 | 交给 `cross-project-dispatch/SKILL.md` | 当前团队不直接修改目标仓库 |
 
-> kit 冒烟测试只对 kit 开发负责；派发到别的项目时，以目标项目的校验为准。
+> kit 冒烟测试只对当前工作区开发负责。跨仓库任务的校验由目标项目会话完成。
 
 > 判定依据是「框架测试套件能否兜底」：测试绿 + diff 合理 → B；涉及契约/默认行为/安全 → A。拿不准问用户。
 
@@ -191,7 +165,7 @@ git diff --check
 - 同一时间只开 **1 个团队**；成员 **2–3 人**
 - 成员各自长上下文独立计费；并行的前提是真的有独立工作，不是"人多显得快"
 - 建队前必贴 3 行计划摘要供用户核对；team 启动使用 `approval=automatic`（用户已授权）：跳过 staged 审批直接执行，发现方向错误可立即叫停或改任务
-- 跨项目派发不建团队承载（见「派发」）：主线直接 `awf-dispatch` 启动目标工作区子代理会话（默认异步，需要本回合结果时显式 `--wait`）；目标方若有插件，是否拆队由**目标方**自行决定
+- 跨项目任务转交 `cross-project-dispatch/SKILL.md`，当前团队不直接承载
 
 ## 6. 默认路由：先判目标仓库，再选通道
 
@@ -200,12 +174,12 @@ git diff --check
 1. **目标仓库 == 当前工作区**（本仓库任务）：
    - 小任务（单行修改、只读查询、跑一次校验）：单会话直接完成，回复里说明原因；
    - 可并行拆分（多模块、修改范围不重叠、共享写点明确、需要独立复核）：建队执行。
-2. **目标仓库 ≠ 当前工作区**（跨仓库任务）：**默认 `awf-dispatch` 派到目标项目自己的工作区会话**；**团队不承载跨仓库任务**——成员会话工作区 = 建队方工作区，直接改目标仓库会越权或撞目标门禁（2026-11-01 教训：7 人团队在调度方工作区直接改 6 个项目仓库，任务归属凌乱、changedPaths 门禁卡死）。跨仓库任务不需要团队承载（派发即启动目标工作区子代理会话，见「派发」）；多目标=多次派发，等待由调度方在主会话显式 `--wait`。
+2. 目标仓库不是当前工作区时，转交 `cross-project-dispatch/SKILL.md`。
 
 需求进入后按此顺序处理：
 
-1. **澄清**（只在需求有歧义时）→ 2. **贴 3 行计划摘要**（目标 / 轨道与成员 / 验收）→ 3. **自动建队并执行**（`approval=automatic`，用户已授权，跳过 staged 审批）→ 4. 成员后台执行
-5. 主对话继续处理只读分析、跨项目派发、下一需求澄清 → 6. 报告回来后由队长汇总与验收
+1. **澄清**（只在需求有歧义时）→ 2. **完成共享契约的路由判断** → 3. **贴 3 行计划摘要**（目标 / 轨道与成员 / 验收）→ 4. **自动建队并执行**（`approval=automatic`，用户已授权，跳过 staged 审批）→ 5. 成员后台执行
+6. 主对话继续处理当前工作区的只读分析和需求澄清 → 7. 报告回来后由队长汇总与验收
 
 约束：
 
@@ -214,12 +188,12 @@ git diff --check
 - 本仓库内的建队使用 `approval=automatic`（用户已授权）：跳过 staged 审批直接执行；建队后仍贴 3 行计划摘要，发现方向错误立即叫停或改任务
 - 计划创建本身必须很短：目标、轨道、成员、DAG、验收命令；不在主对话里替成员干活
 - 主对话不得修改成员正在改的文件；冲突时排队
-- 跨项目派发不建队承载（见「派发」）：主线直接 `awf-dispatch`（默认异步，需要结果时显式 `--wait`），不在团队里设 dispatcher 成员层；只有豁免场景才直接在主线处理
+- 跨项目任务转交 `cross-project-dispatch/SKILL.md`，不在团队里设 dispatcher 成员层
 
 ## 7. 发起口令
 
 ```text
-用 AgentTeams 按 docs/team-flow.md 执行：<一句话目标>
+用 AgentTeams 按 team-flow/SKILL.md 执行：<一句话目标>
 ```
 
 队长据此贴 3 行计划摘要（轨道 + 成员 + DAG + 质量合同）并自动建队（`approval=automatic`，用户已授权）；建队后仍可立即叫停或改任务。
