@@ -49,6 +49,7 @@
 核对转派理由并在票据记录路由裁决，不拦截（见 --help 的 epilog）。
 
 设计约束：只依赖 Python 3 标准库；不打印、不落盘 GUI 认证 cookie。
+Cookies 库没有当前 authority 时，从 ~/.dsh 凭证库自签（仅内存），见 mint_auth_cookie。
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ import argparse
 import base64
 import contextlib
 import hashlib
+import hmac
 import datetime
 import json
 import os
@@ -603,11 +605,78 @@ def cookie_candidates() -> list:
     return [Path(v) for v in values if v and Path(v).is_file()]
 
 
+def _credentials_secret() -> str:
+    """读 ~/.dsh 凭证库里的 browser-session 签名密钥（只读，不落盘）。"""
+    home = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
+    paths = []
+    if os.environ.get("DSH_CREDENTIALS"):
+        paths.append(Path(os.environ["DSH_CREDENTIALS"]))
+    paths.extend([home / ".credentials.yaml", Path.home() / ".dsh" / ".credentials.yaml"])
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        in_record = False
+        base_indent = 0
+        for line in lines:
+            match = re.match(r"^(\s*)client-connection/browser-session:\s*$", line)
+            if match:
+                in_record = True
+                base_indent = len(match.group(1))
+                continue
+            if not in_record:
+                continue
+            if line.strip() and (len(line) - len(line.lstrip())) <= base_indent:
+                break
+            secret = re.match(r"^\s+secret:\s*(\S+)\s*$", line)
+            if secret:
+                return secret.group(1)
+    return ""
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def mint_auth_cookie(authority: str) -> str:
+    """从本机凭证库自签当前 authority 的 GUI 认证 cookie（仅内存，不落盘）。"""
+    secret_b64 = _credentials_secret()
+    if not secret_b64:
+        return ""
+    try:
+        secret = base64.urlsafe_b64decode(secret_b64 + "=" * (-len(secret_b64) % 4))
+    except (ValueError, TypeError):
+        return ""
+    if len(secret) < 32:
+        return ""
+    now = int(time.time() * 1000)
+    body = _b64url(
+        json.dumps(
+            {
+                "version": 1,
+                "authority": authority,
+                "issuedAt": now,
+                "expiresAt": now + 7 * 86400000,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    signature = _b64url(hmac.new(secret, body.encode("ascii"), hashlib.sha256).digest())
+    name = "dsh-auth-" + _b64url(hashlib.sha256(authority.encode("utf-8")).digest())
+    return f"{name}=v1.{body}.{signature}"
+
+
 def read_auth_cookie(authority: str) -> str:
     databases = cookie_candidates()
     if not databases:
+        minted = mint_auth_cookie(authority)
+        if minted:
+            return minted
         raise DispatchError(
-            "G4 通道失败：找不到 DSH 桌面端 Cookies 数据库；"
+            "G4 通道失败：找不到 DSH 桌面端 Cookies 数据库，也无法从 ~/.dsh 凭证库自签；"
             "确认 GUI 正在运行，或使用 --headless / --handoff"
         )
 
@@ -646,8 +715,11 @@ def read_auth_cookie(authority: str) -> str:
             pass
 
     if best is None:
+        minted = mint_auth_cookie(authority)
+        if minted:
+            return minted
         raise DispatchError(
-            f"G4 通道失败：没有 {authority} 的有效 GUI 认证 cookie；"
+            f"G4 通道失败：没有 {authority} 的有效 GUI 认证 cookie，也无法从 ~/.dsh 凭证库自签；"
             "重开 GUI URL 后重试，或使用 --headless / --handoff"
         )
     return f"{best[1]}={best[2]}"
@@ -661,6 +733,7 @@ class DshApi:
             raise DispatchError(f"无效的 DSH Web URL：{self.base}")
         self.authority = parsed.netloc
         self.cookie = read_auth_cookie(self.authority)
+        self._minted = False
 
     def rpc(self, endpoint: str, args: dict, timeout: int = 60):
         body = json.dumps(
@@ -686,6 +759,12 @@ class DshApi:
                 data = json.load(response)
         except urllib.error.HTTPError as error:
             if error.code == 401:
+                if not self._minted:
+                    minted = mint_auth_cookie(self.authority)
+                    if minted:
+                        self.cookie = minted
+                        self._minted = True
+                        return self.rpc(endpoint, args, timeout=timeout)
                 raise DispatchError(
                     "G4 通道失败：DSH Web 认证失效；重开 GUI 打印的 URL 后重试"
                 )

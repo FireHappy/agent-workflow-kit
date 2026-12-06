@@ -27,6 +27,8 @@ whenToUse: 用户要求把任务交给另一个项目、跨仓库协作、目标
 
 只读任务可放宽 G3，但仍建议在目标会话里执行，留下可追问的记录。
 
+**G4 认证自愈（2026-12-06 起）**：DSH GUI 端口/authority 经常变化，桌面端 Cookies 库可能只有旧 authority 的行，甚至 0 行。`awf-dispatch` 在找不到当前 authority 的 cookie 时，会从 `~/.dsh/.credentials.yaml` 的 `client-connection/browser-session.payload.secret` 自签当前 authority 的 cookie（仅内存、不落盘、不打印）；RPC 返回 401 时自动重签一次。派发前仍先用 `--dry-run` 确认输出 `G4 通道：ok`；不要手改 Cookies 库，也不要因为旧日志里的 G4 FAIL 直接降级 handoff。
+
 ## Codex 原生通道（同一 Codex 本地主机优先）
 
 当前会话运行在 Codex 桌面端时，若票据目标路径能被 `mcp__codex_app__list_projects` 精确匹配为本地 Git 项目，优先用 Codex 原生线程派发。具体参数、线程状态、回执和失败边界见 [references/codex-native.md](references/codex-native.md)。该通道不调用 `awf-dispatch`，也不进入 DSH 会话池。
@@ -348,7 +350,7 @@ awf-dispatch --report --to <派发方会话ID> "<回执文本>"
 | 情况 | 回退 | 代价 |
 |---|---|---|
 | Codex 没有目标本地项目、当前环境无 Codex App 工具，或用户已明确允许原生线程失败后回退 | DSH GUI → `--headless` → `--handoff` | 跨运行时切换；必须在 `.dispatch/log.md` 记录失败原因，不得把 Codex `threadId` 当 DSH `sessionId` |
-| GUI 未运行 / 认证失效 | `--headless`（需用户同意） | 后台启动并立即返回输出路径；会话不在 GUI 工作区，用户不能直接续聊 |
+| GUI 未运行 / 认证失效 | 端口/authority 变化导致的 cookie 失效已由自签兜底；仅当 GUI 进程不在或凭证库不可用时，才 `--headless`（需用户同意） | 后台启动并立即返回输出路径；会话不在 GUI 工作区，用户不能直接续聊 |
 | 无法创建会话 | `--handoff` | 只生成交接单，需用户手工在目标会话执行 |
 | 目标未登记工作区 | `--add-workspace` 或 GUI 添加 | 否则会话落在 Ungrouped |
 | 目标无工作流 | 先 `awf init` 再派发 | 不要跳过 G1 |

@@ -196,6 +196,19 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 
 ## Step 6：归档
 
+### 6.0 落地证据门（强制，防「声称完成」）
+
+在写 `done` / 回复「已完成」之前，对每个「已升级 / 已安装 / 已发布 / 已合并 / 已改配置」的声明，必须给出磁盘实况证据，不能只引用命令返回或记忆：
+
+- 文件：路径 + 实际内容/版本行 + mtime；
+- 仓库：`git -C <repo> log --oneline -1` + `git status --short` + 当前分支；
+- 产物：路径 + 存在性 + 时间 + 大小/哈希；
+- 多目标批量：逐目标一行 `目标 | 实际版本/文件 | 证据 | PASS/FAIL`；任一 FAIL 不得写「全部完成」。
+
+证据分级沿用 debug 技能：verified / observed / inferred / unverified；只有 verified 才能写「已完成」，其余写「待确认」或置 blocked。
+
+反例（DEV-240，2026-11-23 记录）：派发结论称「7/7 项目升至 1.6.0」，复查磁盘 11 个项目全部仍是 1.5.2，git log/reflog 无痕迹——典型只信命令返回、未逐目标核验。
+
 1. 归档：把 `current/DEV-xxx.md` 移到 `done/DEV-xxx.md`，状态字段改 `done` 并补 `| 完成日期 | YYYY-MM-DD |`（索引由 `awf status` 重生成；迁移旧形态大文件也由 `awf status` 自动拆（含块大文件 → 单任务文件，todo 表行 → 待办文件），旧 `done.md`/`todo.md`/`current.md` 会被移除）。**归档前**补完正文 → 最后一条 `awf log` → 回读末行；归档后任务只读，`awf log` 会拒绝追加
 2. 有**可复用结论**（根因/修法/决策/踩坑）→ 追加或新建 `../memory/history/<主题>_<YYYY-MM-DD>.md`（标准见 `../memory/README.md`）；有**新写的可复用脚本/命令** → 收敛为项目本地技能 `../skills/<name>/`（构建/调试等流程，同名覆盖全局；统一技能目录，不再新建 tools/）
 3. 清理对应 `../memory/cache/`
@@ -220,6 +233,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - [ ] 按状态机推进，每步更新任务块「状态 / 最近更新 / 下一步」
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
+- [ ] 写「已完成/已归档」前过落地证据门：逐目标核对磁盘/仓库实况，不达标写「待确认」或置 blocked
 - [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 本地 commit（禁 push）
 
 ## 禁止事项

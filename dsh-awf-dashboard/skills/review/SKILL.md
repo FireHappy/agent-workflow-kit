@@ -48,6 +48,8 @@ whenToUse: 开发任务完成待审、需对实现独立复核、或需 review �
 ~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>   # 复核者独立重跑，不要只看实现者自述
 ```
 
+对「已完成 / 已升级 / 已发布 / 已合并」类声明，复核者还要按 `dev` 技能 6.0「落地证据门」独立核对磁盘（文件版本/mtime、`git log`、产物存在性），不接受只有命令返回或实现者自述。
+
 判定：**通过 → 归档（done）**；**需修改 → 状态改回 `active` 并写明 findings**。
 
 ---
