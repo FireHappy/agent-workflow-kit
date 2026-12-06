@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only macOS health and cache inventory scanner.
 
-Phase 1 of mac-cache-maintenance: this script NEVER deletes, moves, writes,
+Phase 1 of mac-health-check: this script NEVER deletes, moves, writes,
 or changes permissions. It only reads metadata (and runs read-only system
 commands) to produce a report. Cleanup is a separate, human-confirmed step.
 """
@@ -472,7 +472,7 @@ def build_report(data: Dict[str, Any], top_caches: int = 30) -> str:
     yellow_slots = max(0, top_caches - len(green))
     caches = green + yellow[:yellow_slots]
     lines: List[str] = []
-    lines.append("# Mac 每日体检（只读）")
+    lines.append("# Mac 健康检查（只读）")
     lines.append("")
     lines.append(f"生成时间：{data['generated_at']}")
     lines.append("")

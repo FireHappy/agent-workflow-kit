@@ -1,8 +1,8 @@
-# Mac 每日只读体检与安全缓存维护（DEV-244）
+# Mac 健康检查（只读）与安全缓存维护（DEV-244）
 
 - 日期：2026-12-06
-- 任务：`agent-workflow/tasks/dev/current/DEV-244.md`
-- 技能：`dsh-awf-dashboard/skills/mac-cache-maintenance/`
+- 任务：`agent-workflow/tasks/dev/done/DEV-244.md`
+- 技能：`dsh-awf-dashboard/skills/mac-health-check/`
 
 ## 1. 需求
 
@@ -17,7 +17,7 @@
 
 - **磁盘不紧张**：926.30 GB，已用 54.8%，可用 418.96 GB。清缓存对“空间”帮助有限。
 - **内存/swap 压力偏高**：16 GB 物理内存，系统空闲约 44%；swap 已用 9.81 GB / 11.00 GB（89.2%）。这类卡顿优先看内存占用、后台进程和重启，**不是靠清缓存解决**。
-- 清缓存可能让 App 首次启动更慢、反复重建缓存；因此本任务只做**只读体检**，不做自动清理。
+- 清缓存可能让 App 首次启动更慢、反复重建缓存；因此本任务只做**健康检查（只读）**，不做自动清理。
 - 已落地每日 09:30 只读扫描定时任务；清理必须用户明确确认后另起任务执行。
 
 ## 3. 安全设计（四道闸）
@@ -60,7 +60,7 @@
 
 ### 4.1 技能
 
-`dsh-awf-dashboard/skills/mac-cache-maintenance/`
+`dsh-awf-dashboard/skills/mac-health-check/`
 
 - `SKILL.md`：whenToUse、命令、安全边界、报告读法、Phase 2 设计；
 - `scripts/scan.py`：只读扫描器，输出 Markdown/JSON；
@@ -77,33 +77,36 @@
 
 ### 4.2 定时任务
 
-- 标题：`Mac 每日只读体检`
+- 标题：`Mac 每日健康检查`
 - 时间：每天 09:30 Asia/Shanghai（首次 2026-12-07 09:30+08:00）
 - 目标：当前会话
 - 内容：运行 `scan.py --format markdown`，发完整报告；禁止删除/移动/杀进程/sudo；失败只报错。
 - 任务 ID：`schedule-600f3891-11b0-422a-923c-af327cd5be21`
 
-## 5. 首次扫描结果（2026-12-06 13:44）
+## 5. 最近一次扫描结果（2026-12-06 13:52，改名后复查）
 
 | 指标 | 数值 |
 |---|---|
 | 磁盘总量 | 926.30 GB |
-| 磁盘可用 | 418.96 GB（已用 54.8%） |
+| 磁盘可用 | 418.91 GB（已用 54.8%） |
 | 物理内存 | 16.00 GB |
-| 系统空闲内存 | 44% |
-| Swap | 9.81 GB / 11.00 GB（89.2%） |
+| 系统空闲内存 | 35% |
+| Swap | 9.53 GB / 11.00 GB（86.6%） |
 
-Top 内存进程（示例，报告按实时数据刷新）：
+Top 内存进程（本次快照）：
 
 | PID | 进程 | 内存% | CPU% |
 |---|---|---|---|
-| 6817 | DeepSeek Harness | 4.5 | 0.2 |
-| 1250 | node | 3.5 | 0.3 |
-| 6783 | DeepSeek Harness Helper (Renderer) | 3.2 | 1.0 |
-| 1133 | Codex (Aperitif Renderer) | 2.9 | 14.5 |
-| 40278 | studio | 1.9 | 0.0 |
-| 1227 | Codex (Aperitif Renderer) | 1.7 | 7.5 |
-| 849 | ChatGPT | 1.5 | 4.3 |
+| 1250 | node | 3.4 | 0.0 |
+| 6783 | DeepSeek Harness Helper (Renderer) | 3.3 | 0.3 |
+| 1133 | Codex (Aperitif Renderer) | 2.6 | 75.5 |
+| 6817 | DeepSeek Harness | 1.9 | 0.5 |
+| 60691 | Code Helper (Renderer) | 1.7 | 0.0 |
+| 368 | mds_stores | 1.4 | 0.0 |
+| 1227 | Codex (Aperitif Renderer) | 1.4 | 3.5 |
+| 64808 | Code Helper (Renderer) | 1.4 | 0.0 |
+| 849 | ChatGPT | 1.2 | 2.0 |
+| 40278 | studio | 0.9 | 0.2 |
 
 缓存候选（共 95 项，报告只显示绿类全部 + 黄类前 N）：
 
@@ -113,9 +116,14 @@ Top 内存进程（示例，报告按实时数据刷新）：
 | green | `~/Library/Logs`（30 天前） | 712.3 MB |
 | green | `~/.npm/_cacache` | 320.5 MB |
 | green | `~/Library/Caches/pnpm` | 122.3 MB |
+| green | `~/.m2/repository` | 1.7 KB |
 | yellow | `~/Library/Caches/com.github.GitHubClient.ShipIt` | 1.12 GB |
 | yellow | `~/Library/Caches/Google` | 832.7 MB |
 | yellow | `~/Library/Caches/com.unity3d.UnityEditor` | 255.9 MB |
+| yellow | `~/Library/Caches/com.sogou.SGSkinManager` | 153.1 MB |
+| yellow | `~/Library/Caches/vscode-cpptools` | 109.6 MB |
+
+本次结论：磁盘仍不紧张；swap 86.6%、空闲内存 35%，压力偏高，优先关不用的 Top 内存 App 或重启，清缓存不解决卡顿。报告标题已改为「Mac 健康检查（只读）」。
 
 ## 6. 验证
 
@@ -132,3 +140,7 @@ Top 内存进程（示例，报告按实时数据刷新）：
 - `du`/递归统计在超大缓存上可能超时；报告会标“≥”，可对单目录复扫。
 - swap 高是当前更值得处理的问题：建议先关闭不用的 Top 内存 App、重启、检查登录项；不要期待清缓存解决卡顿。
 - Phase 2 隔离清理、`restore`、`purge` 待用户确认后再做。
+
+## 8. 命名变更
+
+- 2026-12-06：`mac-cache-maintenance` → `mac-health-check`，中文统一「Mac 健康检查」；旧名只保留在 DEV-244 历史执行日志里。

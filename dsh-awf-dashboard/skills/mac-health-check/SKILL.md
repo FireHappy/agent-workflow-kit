@@ -1,10 +1,10 @@
 ---
-name: mac-cache-maintenance
-description: Mac 只读体检与安全缓存维护。扫描磁盘、内存/swap、Top 内存进程和缓存分级（绿/黄/红），默认不删除任何文件；清理必须人工确认并走隔离区。
-whenToUse: Mac 变慢、磁盘/内存占用排查、缓存清理前体检、每日 09:30 Mac 体检报告、判断哪些 App 占内存可关闭。只读扫描，不直接删系统文件、不杀进程。
+name: mac-health-check
+description: Mac 健康检查（只读）：扫描磁盘、内存/swap、Top 内存进程和缓存分级（绿/黄/红），默认不删除任何文件；清理必须人工确认并走隔离区。
+whenToUse: Mac 变慢、磁盘/内存占用排查、缓存清理前体检、每日 09:30 Mac 健康检查报告、判断哪些 App 占内存可关闭。只读扫描，不直接删系统文件、不杀进程。
 ---
 
-# mac-cache-maintenance · Mac 只读体检与安全缓存维护
+# mac-health-check · Mac 健康检查（只读）
 
 > Phase 1 只做**只读扫描**。本技能不会删除、移动、写入任何文件，也不会关闭进程。
 > 清理是独立的人工确认步骤；在用户明确选择类别并确认之前，不得执行。
@@ -20,13 +20,13 @@ whenToUse: Mac 变慢、磁盘/内存占用排查、缓存清理前体检、每�
 
 ```sh
 # 人类可读报告（默认）
-python3 ~/.agents/skills/mac-cache-maintenance/scripts/scan.py
+python3 ~/.agents/skills/mac-health-check/scripts/scan.py
 
 # 机器可读
-python3 ~/.agents/skills/mac-cache-maintenance/scripts/scan.py --format json
+python3 ~/.agents/skills/mac-health-check/scripts/scan.py --format json
 
 # 限制时间预算（大缓存目录扫描会更慢）
-python3 ~/.agents/skills/mac-cache-maintenance/scripts/scan.py --time-budget 60 --top 10
+python3 ~/.agents/skills/mac-health-check/scripts/scan.py --time-budget 60 --top 10
 ```
 
 脚本只读元数据、运行固定只读命令（`sysctl`、`ps`、`memory_pressure`），不调用 shell，不写文件。
@@ -53,11 +53,11 @@ python3 ~/.agents/skills/mac-cache-maintenance/scripts/scan.py --time-budget 60 
 定时任务只运行本技能 scan，不运行任何清理：
 
 ```text
-只读运行 python3 ~/.agents/skills/mac-cache-maintenance/scripts/scan.py --format markdown
+只读运行 python3 ~/.agents/skills/mac-health-check/scripts/scan.py --format markdown
 把报告发到会话；不得删除/移动文件、不得杀进程；失败则报告错误。
 ```
 
-- 时区：Asia/Shanghai；目标：当前会话（或专用“Mac 每日体检”会话）。
+- 时区：Asia/Shanghai；目标：当前会话（或专用“Mac 每日健康检查”会话）。
 - 清理永远等用户上班后确认；定时任务不自动执行 clean。
 
 ## Phase 2（未实现，需单独任务）
