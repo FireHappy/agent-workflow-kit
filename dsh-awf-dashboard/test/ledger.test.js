@@ -1076,3 +1076,65 @@ test('DEV-216 字段抽取 comment-aware 不动 parseBlockFieldMap/updateTaskFie
   assert.equal(res.ok, true)
   assert.match(res.md, /\| 状态 \| verify \|/)
 })
+
+// ---- DEV-243：性能回归（ledger 热路径不再同步跑 git；置信度按需） ----
+
+test('DEV-243 workspaceSignal：异步 + 30s 缓存（不阻塞事件循环）', async () => {
+  const { workspaceSignal } = await import('../lib/index.js')
+  const { execFileSync } = await import('node:child_process')
+  const { writeFile } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'awf-wssig-'))
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    await writeFile(join(root, 'a.txt'), '1', 'utf8')
+    // 异步契约：返回 Promise（原实现 spawnSync 同步阻塞，回归即失败）
+    const p1 = workspaceSignal(root)
+    assert.equal(typeof p1.then, 'function', 'workspaceSignal 必须异步返回 Promise')
+    const sig1 = await p1
+    assert.match(String(sig1), /^[0-9a-f]{64}$/)
+    // TTL 缓存：新增未跟踪文件后立即再取 → 仍是缓存摘要（30s 内不重复跑 git）
+    await writeFile(join(root, 'b.txt'), '2', 'utf8')
+    assert.equal(await workspaceSignal(root), sig1)
+  } finally {
+    await (await import('node:fs/promises')).rm(root, { recursive: true, force: true })
+  }
+})
+
+test('DEV-243 /awf/ledger：置信度改为按需（默认不带 freshness）', async () => {
+  const { apply } = await import('../lib/index.js')
+  const { writeFile } = await import('node:fs/promises')
+  const routes = new Map()
+  const ctx = {
+    effect: (fn) => fn(),
+    webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {} } },
+    connection: { requestRejection: () => undefined },
+    get: () => undefined,
+    inject: () => () => {},
+    slots: { inject: () => () => {}, register: () => () => {} },
+  }
+  apply(ctx)
+  const root = await mkdtemp(join(tmpdir(), 'awf-route-243-'))
+  try {
+    await dirFixture(root).write()
+    await writeFile(join(root, 'agent-workflow', 'project.yaml'), 'name: fx\npurpose: 性能回归\n', 'utf8')
+    const call = (query) => new Promise((resolvePromise) => {
+      const req = { method: 'GET', url: '/awf/ledger?' + query }
+      const res = {
+        statusCode: 0,
+        setHeader() {},
+        end(body) { try { resolvePromise(JSON.parse(body)) } catch { resolvePromise({ crash: body }) } },
+      }
+      Promise.resolve(routes.get('/awf/ledger')(req, res)).catch((e) => resolvePromise({ crash: String(e) }))
+    })
+    const plain = await call('path=' + encodeURIComponent(root))
+    assert.equal(plain.ok, true)
+    assert.ok(Array.isArray(plain.ledger.current) && plain.ledger.current.length === 1)
+    assert.equal('freshness' in plain.ledger.current[0], false, '默认不返回 freshness（不跑 git 信号）')
+    const asked = await call('path=' + encodeURIComponent(root) + '&freshness=1')
+    assert.equal(asked.ok, true)
+    assert.ok(asked.ledger.current[0].freshness, '?freshness=1 时返回置信度')
+    assert.equal(typeof asked.ledger.current[0].freshness.level, 'string')
+  } finally {
+    await (await import('node:fs/promises')).rm(root, { recursive: true, force: true })
+  }
+})

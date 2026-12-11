@@ -38,7 +38,9 @@ window.__ModuleLoader__.load({
 
     // ---- 常量与 DSH 主题令牌 ----------------------------------------------
 
-    const POLL_MS = 5000
+    // DEV-243：轮询周期与注释对齐（SSE 是主通道，轮询只做断线/兼容兜底）。
+    //   原 5000ms 与注释「15s 兜底」不一致，且每个挂载面板都按 5s 打 /awf/ledger。
+    const POLL_MS = 15000
     const LS_KEY = 'dsh-awf-dashboard.project'
     // DEV-108：跟随宿主对话框字体大小——读取宿主根元素 font-size 计算缩放系数。
     //   用户在 DSH 设置里调大/调小字体 → 宿主 root font-size 变化 → 本面板字号等比缩放。
@@ -1786,6 +1788,32 @@ window.__ModuleLoader__.load({
       const props = p || {}
       const anchorRoot = useAnchorRoot(props)
 
+      // DEV-243：可见性门控——better-sidebar 会 keepMounted 保留每个会话的页签 body，
+      //   面板切走后仍在 DOM 里（display:none / 尺寸为 0）。隐藏时暂停轮询与 SSE，
+      //   避免「每开过一个会话就多一个面板在后台打服务端」。
+      const paneRef = useRef(null)
+      const [paneInView, setPaneInView] = useState(true)
+      const [docVisible, setDocVisible] = useState(true)
+      useEffect(() => {
+        const onVis = () => setDocVisible(document.visibilityState !== 'hidden')
+        try { document.addEventListener('visibilitychange', onVis) } catch { /* 忽略 */ }
+        onVis()
+        return () => { try { document.removeEventListener('visibilitychange', onVis) } catch { /* 忽略 */ } }
+      }, [])
+      useEffect(() => {
+        const el = paneRef.current
+        if (!el || typeof IntersectionObserver === 'undefined') return undefined
+        let io = null
+        try {
+          io = new IntersectionObserver((entries) => {
+            for (const e of entries) setPaneInView(!!e.isIntersecting)
+          })
+          io.observe(el)
+        } catch { return undefined }
+        return () => { try { io.disconnect() } catch { /* 忽略 */ } }
+      }, [])
+      const paneVisible = paneInView && docVisible
+
       // DEV-108：跟随宿主字体——root 字号变化时刷新 scale 并强制重渲染
       const [, forceFontTick] = useState(0)
       useEffect(() => {
@@ -1796,8 +1824,11 @@ window.__ModuleLoader__.load({
           refreshHostFontScale()
           if (HOST_FONT_SCALE !== before) forceFontTick((t) => t + 1)
         }
+        // DEV-243：只监听根元素属性（字号切换走 class/style/data-font-size），
+        //   不再 subtree+childList 监听整棵文档——否则每次 DOM 变更都触发一次
+        //   getComputedStyle 强制样式计算（会话打开/流式输出时会成百次）。
         const obs = new MutationObserver(onMut)
-        obs.observe(document.documentElement, { attributes: true, childList: true, subtree: true, attributeFilter: ['class', 'style', 'data-font-size'] })
+        obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-font-size'] })
         return () => obs.disconnect()
       }, [])
 
@@ -1915,6 +1946,9 @@ window.__ModuleLoader__.load({
       }, [selected, indexReady])
 
       useEffect(() => {
+        // DEV-243：面板不可见（切走页签 / 收起侧栏 / 窗口后台）时暂停轮询与 SSE，
+        //   重新可见时补一次刷新。避免 keepMounted 的隐藏面板在后台持续打服务端。
+        if (!paneVisible) return undefined
         loadLedger()
         // DEV-033 块 B：SSE 事件驱动刷新（数据状态驱动页面）——
         // 账本文件变化（agent/程序/手动写者）→ 服务端广播 → 匹配项目立即刷新；
@@ -1941,7 +1975,7 @@ window.__ModuleLoader__.load({
           clearInterval(t)
           if (es) es.close()
         }
-      }, [loadLedger, selected])
+      }, [loadLedger, selected, paneVisible])
 
       // （无项目切换：只跟随当前会话，锚定在步骤 2）
 
@@ -2583,6 +2617,7 @@ window.__ModuleLoader__.load({
               })
 
       return h('div', {
+        ref: paneRef,
         style: {
           fontSize: F(13), color: C.text, height: '100%', overflowY: 'auto',
           padding: '12px 12px 20px', boxSizing: 'border-box',
@@ -3035,9 +3070,12 @@ window.__ModuleLoader__.load({
         update()
         let obs = null
         try {
+          // DEV-243：去掉 childList 监听——流式输出/会话打开时整棵 body 每次变更都会
+          //   触发回调（内部还要 getBoundingClientRect + innerText 强制布局）；属性变化
+          //   + 500ms 定时器已足够反映页签激活/收起。
           obs = new MutationObserver(update)
           obs.observe(document.body, {
-            subtree: true, childList: true, attributes: true,
+            subtree: true, attributes: true,
             attributeFilter: ['aria-selected', 'class', 'style', 'hidden'],
           })
         } catch { /* 忽略 */ }

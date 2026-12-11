@@ -50,7 +50,7 @@ import { homedir } from 'node:os'
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises'
 import { watch } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import {
   ledgerOf, readIndex, initSkeleton, startTask, archiveTask, isWhitelistedPath, TASK_TYPES,
   parseTodoRows, todoEdit, taskEdit, revertPreview, readSource, writeSource, SOURCE_FILES,
@@ -74,6 +74,8 @@ export const inject = ['webServer', 'connection']
 export { watchProjectLedger, broadcastLedgerChange, sseClients, ledgerWatchers }
 // DEV-205：版本判定纯函数导出（供单测直接断言双版本模型判定链，无需 cordis 上下文）
 export { versionStatus, kitVersions, projectVersions }
+// DEV-243：性能回归导出（异步 git 信号 + 30s 缓存 + 单飞；测试无需 cordis 上下文）
+export { workspaceSignal, computeFreshnessFor }
 
 const AGENTS_HOME = process.env.DSH_AGENTS_HOME || join(homedir(), '.agents')
 
@@ -129,20 +131,53 @@ function sha256Text(text) {
   return createHash('sha256').update(String(text)).digest('hex')
 }
 
-/** 工作区只读信号（git status --porcelain 摘要）；非 git 仓库或报错返回 null（不产生 S1）。 */
-function workspaceSignal(projectPath) {
-  try {
-    const r = spawnSync('git', ['status', '--porcelain'], {
-      cwd: projectPath,
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+// DEV-243：性能优化——workspaceSignal 原实现用 spawnSync 同步跑 `git status`，
+//   会阻塞 Node 事件循环（大仓库冷缓存实测 1.6s，超时上限 5s），期间宿主所有请求
+//   （含会话打开）全部排队。改为异步 execFile + 进程内 TTL 缓存 + 单飞（同项目并发只跑一次）。
+const WORKSPACE_SIGNAL_TTL_MS = 30_000
+/** projectPath → { sig, at }：git status 摘要短 TTL 缓存。 */
+const workspaceSignalCache = new Map()
+/** projectPath → Promise：同项目并发只发一次 git（单飞）。 */
+const workspaceSignalInflight = new Map()
+
+/** 异步跑一次 `git status --porcelain`，返回摘要或 null。绝不阻塞事件循环。 */
+function readWorkspaceSignal(projectPath) {
+  return new Promise((resolvePromise) => {
+    try {
+      execFile('git', ['status', '--porcelain'], {
+        cwd: projectPath,
+        timeout: 5000,
+        maxBuffer: 8 * 1024 * 1024,
+      }, (err, stdout) => {
+        if (err) {
+          resolvePromise(null)
+          return
+        }
+        resolvePromise(sha256Text(stdout || ''))
+      })
+    } catch {
+      resolvePromise(null)
+    }
+  })
+}
+
+/** 工作区只读信号（git status --porcelain 摘要）；非 git 仓库或报错返回 null（不产生 S1）。
+ *  DEV-243：异步 + 30s 缓存 + 单飞，避免轮询热路径阻塞宿主事件循环。 */
+async function workspaceSignal(projectPath) {
+  const cached = workspaceSignalCache.get(projectPath)
+  if (cached && Date.now() - cached.at < WORKSPACE_SIGNAL_TTL_MS) return cached.sig
+  const inflight = workspaceSignalInflight.get(projectPath)
+  if (inflight) return inflight
+  const pending = readWorkspaceSignal(projectPath)
+    .then((sig) => {
+      workspaceSignalCache.set(projectPath, { sig, at: Date.now() })
+      return sig
     })
-    if (r.status !== 0) return null
-    return sha256Text(r.stdout || '')
-  } catch {
-    return null
-  }
+    .finally(() => {
+      workspaceSignalInflight.delete(projectPath)
+    })
+  workspaceSignalInflight.set(projectPath, pending)
+  return pending
 }
 
 /** L2 限频状态文件（插件级状态，不是项目账本；读写失败不崩溃）。 */
@@ -191,7 +226,7 @@ async function computeFreshnessFor(projectPath, ledger) {
   let ledgerSig = ''
   for (const type of TASK_TYPES) ledgerSig += rawByType[type]
   ledgerSig = sha256Text(ledgerSig)
-  const workspaceSig = workspaceSignal(projectPath)
+  const workspaceSig = await workspaceSignal(projectPath)
   const today = todayLocal()
 
   const baseline = backfillBaseline.get(projectPath)
@@ -809,7 +844,8 @@ export function apply(ctx) {
           writeError(res, 405, 'method-error', 'method not allowed')
           return
         }
-        const path = queryOf(req).path
+        const query = queryOf(req)
+        const path = query.path
         if (!(await isProjectRoot(path))) {
           // DEV-041：区分「从未初始化」与「已有工作流文件夹但缺少/不完整 project.yaml」（半初始化）。
           //   后者引导升级/整理而非初始化（面板 detectNotInitialized 识别 needs-upgrade）。
@@ -823,14 +859,18 @@ export function apply(ctx) {
         const ledger = await ledgerOf(path)
         let versions = null
         try { versions = await versionStatus(path) } catch { /* 版本信号不可读不影响账本 */ }
-        // DEV-036 L1：任务级回填置信度
-        try {
-          const freshness = await computeFreshnessFor(path, ledger)
-          ledger.current = (ledger.current || []).map((t) => ({
-            ...t,
-            freshness: freshness[t.id] || { level: 'skip', signals: [] },
-          }))
-        } catch { /* 置信度计算失败不影响账本 */ }
+        // DEV-036 L1：任务级回填置信度。
+        // DEV-243：改为按需计算（?freshness=1）——看板 UI 已不展示置信度，只有回填动作的
+        //   reason 用到；原实现每次轮询都跑 git signal，热路径纯浪费且曾同步阻塞事件循环。
+        if (query.freshness === '1') {
+          try {
+            const freshness = await computeFreshnessFor(path, ledger)
+            ledger.current = (ledger.current || []).map((t) => ({
+              ...t,
+              freshness: freshness[t.id] || { level: 'skip', signals: [] },
+            }))
+          } catch { /* 置信度计算失败不影响账本 */ }
+        }
         writeJson(res, 200, { ok: true, ledger, versions })
       } catch (error) {
         writeError(res, 500, 'internal', error instanceof Error ? error.message : String(error))

@@ -24,7 +24,7 @@ agent-workflow 工作流看板（DSH 客户端插件）：在处理需求时，�
   - `POST /awf/register`（DEV-035 登记当前项目：已有 agent-workflow/ 直接写全局索引；没有则先初始化骨架再登记；body `{path, workspaceRoot, local}`，白名单与 `/awf/init` 相同；`local: true` → project.yaml 写 `track: false` + `.gitignore` 追加 `# awf:local-begin` 忽略区块 `/agent-workflow/` `/AGENTS.md` `/CLAUDE.md`；顺带补齐缺失的 `scaffold_version`）
   - `POST /awf/upgrade`（DEV-035 框架升级：版本落后时向 agent 注入升级意图（不直接改文件），409 up-to-date 表示已最新；升级由 agent 执行并跑 `awf check` 验证，插件经 SSE/轮询刷新状态）
   - `GET  /awf/ledger` 响应附带 `versions`（DEV-035 版本监测；DEV-205 双版本模型：`{status: latest|outdated|unknown, installed, scaffold, latestAWF, latestRelease, latestFramework, installedFramework, skillVersion, upgradeTo}`，技能版本 `skillVersion` = 插件 `dsh-awf-dashboard/package.json` version（DEV-217 唯一信号；不再读技能实体 VERSION），骨架版本 `latestFramework`/`installedFramework` = `agent-workflow/FRAMEWORK_VERSION`（项目实例）与 `templates/FRAMEWORK_VERSION`（模板源；技能实体优先、回退 kit 仓库；outdated/upgrade 判定依据；双方骨架版可读 → 骨架差量判定，存量无骨架版 → 回退 `AWF_VERSION` 代次 → 发布版 semver → `scaffold_version`））
-- 客户端：右侧边栏页签，15s 自动刷新 + 手动刷新；只跟随当前会话项目，无项目下拉选择器
+- 客户端：右侧边栏页签，SSE 驱动刷新 + 15s 兜底轮询（面板不可见时暂停）+ 手动刷新；只跟随当前会话项目，无项目下拉选择器
 - 默认锚定：页签打开即自动选中当前 DSH 会话所属项目（见「默认锚定」一节），无需手动选择
 
 ## 技能源（插件内置，唯一开发路径，DEV-218）
@@ -123,6 +123,8 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 - 所有路由都与平台一致走宿主 Connection 认证围栏（同 /api 网关准入），未授权请求返回 403
 
 ## 变更记录
+
+- **1.9.3（DEBUG-005）**：性能优化——打开侧边栏工作流后「会话打开变慢」。根因：`/awf/ledger` 热路径用 `spawnSync` **同步**跑 `git status --porcelain`（大仓库冷缓存实测 1.63s、热缓存 70ms，超时上限 5s），阻塞宿主 Node 事件循环，期间所有请求（含会话打开的 API 往返）排队；同时面板每 **5s** 轮询一次（与文档写的 15s 不符），better-sidebar 的 `keepMounted` 让切走的面板仍在后台轮询并各持一条 SSE。修复：git 信号改 `execFile` **异步** + 30s 进程内缓存 + 单飞；ledger 默认不再计算回填置信度（改为 `?freshness=1` 按需，面板 UI 已不展示）；轮询对齐 15s（SSE 为驱动主通道）；面板不可见（切走页签 / 收起侧栏 / 窗口后台）时暂停轮询与 SSE，重新可见时补一次刷新；字体监听去掉 `subtree/childList`（不再每次 DOM 变更触发 `getComputedStyle`）；会话头按钮观察器去掉 `childList`，减少流式输出期间的强制布局。实测（同进程同仓库）：事件循环最大滞后 44–118ms → 7–12ms；大仓库单次 ledger 68–138ms → 2–20ms。
 
 - **1.8.2（DEBUG-004）**：修复看板误报「工作流可升级」（DSH 右侧版本条对全部已登记项目显示 outdated，例如 uxrsample `v1.1.6 → 1.8.1`）。根因两条叠加：①DEV-235 技能落点从 `~/.dsh/skills` 迁到 `~/.agents/skills` 后，插件 `skillEntityDirs()` 仍只读旧路径 → 技能实体骨架版读不到；②kit 回退路径错层（读 `<kit>/templates/FRAMEWORK_VERSION`，真实在 `<kit>/agent-workflow/templates/`）。两者使 `latestFramework` 恒为 null，判定链下滑到「项目发布版 vs 插件版本」的错误比较 → 全量误报。修复：技能实体改多候选探测（`$AGENTS_HOME/skills` 主入口 → 旧 `$DSH_HOME/skills` → kit 内置实体），kit 骨架版/AWF 脚本候选补 `agent-workflow/` 层与 kit 内置实体；新增判定守卫——项目骨架版可读而 kit 侧不可读时判 `unknown`（不可判），不再下滑误报。单测 60/60（新增 2 组），真实数据 10 个项目全部恢复 `latest`。
 
