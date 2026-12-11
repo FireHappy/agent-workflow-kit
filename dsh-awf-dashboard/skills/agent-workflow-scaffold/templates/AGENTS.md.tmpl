@@ -3,6 +3,8 @@
 
 {{PURPOSE}}
 
+> **工作流照常启用，是否入库不影响启用**：选择「仅本机保留」时（`awf init --gitignore` / `awf gitignore` 把 `agent-workflow/`、`AGENTS.md`、`CLAUDE.md` 写入 `.gitignore`），只是**不入 git、不上传**，任务账本、状态机、校验与跨项目派发照常执行，不得据此绕过任务账本。
+
 ## 开工顺序
 
 1. 读 `agent-workflow/tasks/status.md`（唯一状态摘要，由 awf 生成，不要手改）

@@ -107,12 +107,14 @@ awf — agent workflow framework
       --no-register 不写入全局索引（默认自动登记，便于跨项目检索）。
       --gitignore  把本机私有工作流写入目标 .gitignore（/agent-workflow/、
              /AGENTS.md、/CLAUDE.md，根锚定；幂等）——团队项目不想把私有
-             工作流入库时使用；存量项目可用 awf gitignore 补写。
+             工作流入库时使用；仅影响入库/上传，工作流照常启用；存量项目可用
+             awf gitignore 补写。
 
   awf gitignore [目录]
       把本机私有工作流写入项目 .gitignore（/agent-workflow/、/AGENTS.md、
       /CLAUDE.md，根锚定；幂等，已含标记则跳过）。为已初始化的存量项目补
-      忽略用；新建项目可在 init 时直接加 --gitignore。
+      忽略用；新建项目可在 init 时直接加 --gitignore。忽略只影响入库/上传，
+      工作流照常启用。
 
   awf bootstrap
       按当前 project.yaml 重建 AGENTS.md 受控区块（只替换区块，不动其他内容）。
@@ -858,7 +860,7 @@ EOF
   say "  └── check_workflow.sh        兼容入口"
   say ""
   if [ "$gitignore" -eq 1 ]; then
-    say "  已写入 .gitignore：agent-workflow/、AGENTS.md、CLAUDE.md 不入库"
+    say "  已写入 .gitignore：agent-workflow/、AGENTS.md、CLAUDE.md 不入库（工作流照常启用）"
     say ""
   fi
   say "  已写入 .gitignore：派发流水/回报/运行时状态不入库（.dispatch/log.md、reports/、headless/、.agent-teams/）"
@@ -908,7 +910,7 @@ append_gitignore() {
     printf '%s\n' '/AGENTS.md'
     printf '%s\n' '/CLAUDE.md'
   } >> "$gi"
-  say "已写入 ${gi}agent-workflow/、AGENTS.md、CLAUDE.md 不入库"
+  say "已写入 ${gi}agent-workflow/、AGENTS.md、CLAUDE.md 不入库（工作流照常启用）"
 }
 
 # 把本机派发产物忽略段写入 $1/.gitignore（init 默认执行；已含标记则跳过）。

@@ -2,3 +2,4 @@
 2026-12-06 15:07 | mode=full | task_id=DOCS-007 | skill=docs | reason=技能体系讨论稿需要持续评审和归档 | outcome=继续 current
 2026-12-06 15:49 | mode=full | task_id=DOCS-008 | skill=- | reason=设计文档需完整流程：需求讨论、设计稿评审、用户确认后归档 | outcome=recorded
 2026-12-06 16:12 | mode=full | task_id=DEBUG-005 | skill=debug | reason=Codex 看板再次无法打开，需要恢复本机插件登记并复现桌面加载 | outcome=仅恢复本机插件登记并验证，未新建账本任务
+2026-12-11 17:49 | mode=full | task_id=AGENTS-001 | skill=docs | reason=文档类任务：修正 kit 模板/规范中关于工作流入库与启用的误导表述，需走 docs 完整流程与复核 | outcome=recorded

@@ -89,6 +89,8 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 
 忽略范围：`/agent-workflow/`、`/AGENTS.md`、`/CLAUDE.md`（根锚定，写入项目根 `.gitignore`，带固定标记行、不重复追加）。之后 `check` / `status` / `bootstrap` 等仍是本地常用命令，只是不再入库。
 
+**忽略 ≠ 不启用**：写入 `.gitignore` 只表示**不入库、不上传**；工作流照常启用，任务账本、状态机、`check` / `status` / `bootstrap` / `awf log` 与跨项目派发都照常可用。不要把它理解为「本仓库不启用工作流」，也不要据此绕过任务账本。
+
 ## 跨项目派发
 
 派发工具由 `cross-project-dispatch` 技能自带（`scripts/awf-dispatch`），可独立安装、复制和更新；不再提供 `bin/awf-dispatch` 或脚手架技能下的旧入口。

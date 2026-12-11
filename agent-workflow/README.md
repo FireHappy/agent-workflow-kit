@@ -223,6 +223,16 @@
 
 ---
 
+## 入库策略（本机私有 ≠ 不启用）
+
+工作流是否纳入 git 由项目决定，**不影响是否启用**：
+
+- 默认（共享仓库）：`agent-workflow/`、`AGENTS.md`、`CLAUDE.md` 随项目入库。
+- 本机私有（团队共享仓库不放私有工作流）：`awf init ... --gitignore` 或 `awf gitignore` 把上述路径写进 `.gitignore`。此时仅表示**不入 git、不上传**，工作流**照常启用**——任务账本、状态机、`awf check/status/bootstrap/log/verify` 与跨项目派发都照常可用。
+- 不要把「写入 .gitignore」理解为「本仓库不启用工作流」；据此绕过任务账本属于流程违规。
+
+---
+
 ## 新项目接入
 
 ```sh
