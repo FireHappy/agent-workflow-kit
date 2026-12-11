@@ -41,6 +41,55 @@ window.__ModuleLoader__.load({
     // DEV-243：轮询周期与注释对齐（SSE 是主通道，轮询只做断线/兼容兜底）。
     //   原 5000ms 与注释「15s 兜底」不一致，且每个挂载面板都按 5s 打 /awf/ledger。
     const POLL_MS = 15000
+
+    // DEV-244：账本事件 SSE 全局单例（模块级共享）。
+    //   旧实现每个面板各开一条 /awf/events；better-sidebar 会 keepMounted 保留每个
+    //   会话的面板 → 长时间运行后 SSE 越攒越多，把浏览器单域 6 条 HTTP/1.1 连接占满，
+    //   会话打开等请求永久排队（实测：6 条 SSE 时普通 fetch 8s 不返回）。共享后无论
+    //   多少面板只有 1 条连接；最后一个订阅者退订时关闭，不常驻。
+    let ledgerEventSource = null
+    let ledgerEventRefs = 0
+    const ledgerEventHandlers = new Set()
+
+    function openLedgerEvents() {
+      if (ledgerEventSource) return
+      if (typeof EventSource === 'undefined') return
+      try {
+        const es = new EventSource('/awf/events')
+        es.onmessage = (ev) => {
+          let msg = null
+          try { msg = JSON.parse(ev.data || '{}') } catch { return }
+          for (const fn of Array.from(ledgerEventHandlers)) {
+            try { fn(msg) } catch { /* 单个订阅者异常不影响其他面板 */ }
+          }
+        }
+        ledgerEventSource = es
+      } catch {
+        ledgerEventSource = null
+      }
+    }
+
+    function closeLedgerEvents() {
+      if (!ledgerEventSource) return
+      try { ledgerEventSource.close() } catch { /* 忽略 */ }
+      ledgerEventSource = null
+    }
+
+    /** 订阅账本变更事件（共享同一条 SSE）；返回退订函数（可重复调用）。 */
+    function subscribeLedgerEvents(handler) {
+      if (typeof handler !== 'function') return () => {}
+      ledgerEventHandlers.add(handler)
+      ledgerEventRefs += 1
+      openLedgerEvents()
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        ledgerEventHandlers.delete(handler)
+        ledgerEventRefs = Math.max(0, ledgerEventRefs - 1)
+        if (ledgerEventRefs === 0) closeLedgerEvents()
+      }
+    }
     const LS_KEY = 'dsh-awf-dashboard.project'
     // DEV-108：跟随宿主对话框字体大小——读取宿主根元素 font-size 计算缩放系数。
     //   用户在 DSH 设置里调大/调小字体 → 宿主 root font-size 变化 → 本面板字号等比缩放。
@@ -1954,26 +2003,23 @@ window.__ModuleLoader__.load({
         // 账本文件变化（agent/程序/手动写者）→ 服务端广播 → 匹配项目立即刷新；
         // 15s 轮询保留为兜底降级（SSE 断线/不支持时自动退回轮询）。
         const t = setInterval(loadLedger, POLL_MS)
-        let es = null
-        try {
-          es = new EventSource('/awf/events')
-          es.onmessage = (ev) => {
-            try {
-              const msg = JSON.parse(ev.data || '{}')
-              if (msg && msg.projectPath === selected) {
-                if (msg.type === 'ledger-changed' || msg.type === 'upgrade-complete') {
-                  loadLedger()
-                  // DEV-041：完成回调（无论成功/失败）都结束「升级整理中」态，
-                  //   失败时 loadLedger 刷新后版本仍 outdated，用户可再次发起升级
-                  if (msg.type === 'upgrade-complete') setUpgrading(false)
-                }
-              }
-            } catch (e) { /* 忽略畸形事件 */ }
+        // DEV-244：SSE 改全局单例（模块级共享），不再每个面板各开一条。
+        //   原因：better-sidebar keepMounted 让每个会话的面板常驻，旧实现每份面板
+        //   各持一条 /awf/events；HTTP/1.1 单域 6 连接上限被占满后，会话打开等所有
+        //   请求会永久排队（实测 6 条 SSE 时普通 fetch 8s 不返回）。单例后至多 1 条。
+        const unsubscribe = subscribeLedgerEvents((msg) => {
+          if (msg && msg.projectPath === selected) {
+            if (msg.type === 'ledger-changed' || msg.type === 'upgrade-complete') {
+              loadLedger()
+              // DEV-041：完成回调（无论成功/失败）都结束「升级整理中」态，
+              //   失败时 loadLedger 刷新后版本仍 outdated，用户可再次发起升级
+              if (msg.type === 'upgrade-complete') setUpgrading(false)
+            }
           }
-        } catch (e) { /* EventSource 不可用时纯轮询兜底 */ }
+        })
         return () => {
           clearInterval(t)
-          if (es) es.close()
+          unsubscribe()
         }
       }, [loadLedger, selected, paneVisible])
 
@@ -3371,6 +3417,8 @@ window.__ModuleLoader__.load({
     exports.buildDeleteView = buildDeleteView
     exports.deleteReasonText = deleteReasonText
     exports.getJson = getJson
+    exports.subscribeLedgerEvents = subscribeLedgerEvents
+    exports.isLedgerEventsOpen = () => ledgerEventSource !== null
     exports.postJson = postJson
     exports.runDeleteFlow = runDeleteFlow
     exports.apiErrorText = apiErrorText

@@ -293,3 +293,35 @@ test('DEV-232 无 better-sidebar → 自注册 kind 一次（宿主原生右栏�
   assert.equal(sidebarTabs[0].kind, 'awf-dashboard')
   assert.equal(sidebarTabs[0].priority, 'extension')
 })
+
+// ---- DEV-244：账本事件 SSE 全局单例（防 6 连接上限占满导致会话打开卡死） ----
+test('DEV-244 共享 SSE：多面板只开一条连接，退订到 0 才关闭', () => {
+  const created = []
+  class FakeES {
+    constructor(url) { this.url = url; this.closed = false; created.push(this) }
+    close() { this.closed = true }
+  }
+  const prev = global.EventSource
+  global.EventSource = FakeES
+  try {
+    const mod = loadClient()
+    const offA = mod.subscribeLedgerEvents(() => {})
+    const offB = mod.subscribeLedgerEvents(() => {})
+    assert.equal(created.length, 1, '两个订阅者共享同一条 EventSource')
+    assert.equal(created[0].url, '/awf/events')
+    offA()
+    assert.equal(created[0].closed, false, '还有订阅者时不关闭连接')
+    offA() // 幂等：重复退订不重复减计数
+    offB()
+    assert.equal(created[0].closed, true, '最后一个订阅者退订后关闭连接')
+    assert.equal(mod.isLedgerEventsOpen(), false)
+    // 重新订阅 → 新开一条（不复用已关闭的连接）
+    const offC = mod.subscribeLedgerEvents(() => {})
+    assert.equal(created.length, 2)
+    offC()
+    assert.equal(created[1].closed, true)
+  } finally {
+    if (prev === undefined) delete global.EventSource
+    else global.EventSource = prev
+  }
+})
