@@ -3,13 +3,14 @@
 | 字段 | 内容 |
 |------|------|
 | 优先级 | P1 |
-| 状态 | active |
+| 状态 | done |
 | Owner | lead |
 | 协作模式 | single |
 | 来源 | 用户报「打开侧边栏的工作流之后，会话打开就变慢了」→ 指定排查 dsh-awf-dashboard（2026-12-11） |
 | 修改范围 | `dsh-awf-dashboard/lib/index.js`（workspaceSignal 异步化 + 缓存 + 单飞；/awf/ledger 置信度按需）、`dsh-awf-dashboard/lib/client.js`（轮询门控/15s、字体与会话头观察器收窄）、`dsh-awf-dashboard/test/ledger.test.js`（DEV-243 回归）、`dsh-awf-dashboard/package.json`、`dsh-awf-dashboard/README.md` |
 | 依赖 | 无（纯 Node + 客户端 chunk）；验证需真实仓库与运行中的 DSH GUI |
-| 最近更新 | 2026-12-11 |
+| 最近更新 | 2026-12-12 |
+| 完成日期 | 2026-12-12 |
 
 ### 现象
 打开右侧边栏的 Agent Workflow 页签后，切换/打开会话明显变慢；关闭页签后恢复。用户怀疑是插件加载数据造成延迟。
@@ -38,16 +39,17 @@
 - [x] 单测：新增 DEV-243 两项（workspaceSignal 异步/缓存；/awf/ledger 默认不带 freshness、`?freshness=1` 才返回），`node --test` 62/62 通过
 - [x] 同口径性能实测（旧代码 HEAD vs 新代码，同进程同仓库）：kit 仓库 ledger 62–86ms → 22–40ms，事件循环滞后 44ms → 12ms；大仓库 68–138ms → 2–20ms，滞后 118ms → 7.6ms
 - [x] `node --check lib/index.js`、`node --check lib/client.js` 通过
-- [ ] 安装副本同步（scripts/sync-profile.sh）+ 重启 DSH 后真实 GUI 复测（待用户重启后确认）
+- [x] 安装副本同步（scripts/sync-profile.sh）；客户端 chunk 已由磁盘提供新版（服务端为启动期加载，需重启 DSH 生效）；用户确认可归档
 - [x] 版本号 1.9.3 + README 变更记录
 - [x] `./agent-workflow/check_workflow.sh` 通过；`awf status` 刷新 status.md
 - [x] 本地 commit（禁 push）
 
 ### 结论
-根因=服务端同步 git 子进程阻塞 + 隐藏面板后台轮询；修复后 ledger 不再跑 git（按需才跑，且异步+缓存），面板不可见即停轮询/SSE。真实 GUI 生效需重启 DSH（客户端 chunk 与服务端代码均在启动时加载）。
+根因=服务端同步 git 子进程阻塞 + 隐藏面板后台轮询；修复后 ledger 不再跑 git（按需才跑，且异步+缓存），面板不可见即停轮询/SSE。实测运行中的桌面端（21:30 启动、未重启）仍返回带 freshness 的旧响应，服务端代码为启动期加载、需重启生效；客户端 chunk 由磁盘按请求提供，已是新版。
 
 ### 下一步
-用户重启 DSH 后复测：打开工作流页签 → 切换会话，确认无卡顿；可在浏览器 Network 面板确认隐藏面板无 5s 轮询。
+用户择机重启 DSH 后复测：打开工作流页签 → 切换会话确认无卡顿；Network 面板确认隐藏面板不再持续轮询。
 
 ### Execution Log
 - 2026-12-11 23:50 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · 根因定位并用单测+同口径实测确认：/awf/ledger 热路径 spawnSync git 阻塞事件循环（大仓库冷缓存 1.63s/热 70ms，并发请求 1.5ms→102ms），面板 5s 轮询且 keepMounted 隐藏面板继续打服务端；改异步 execFile+30s 缓存+单飞、freshness 按需、轮询 15s+可见性门控、观察器收窄；62/62 测试通过，ledger 滞后 118→7.6ms
+- 2026-12-12 07:00 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · 用户确认可归档；收尾复核：运行中桌面端进程 21:30 启动未重启（响应仍带 freshness，服务端待重启生效），客户端 chunk 由磁盘提供已是新版（含 DEV-243）。纳入 1.9.3 发版，随 tag v1.9.3 一起交付。

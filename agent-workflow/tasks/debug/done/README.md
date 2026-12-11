@@ -7,3 +7,4 @@
 | DEBUG-002 | P1 | 最近完成同日排序回归：最新完成任务不排第一（目录式字母序 / legacy 行序反转） | 2026-11-04 |
 | DEBUG-003 | P1 | awf-dispatch 锁屏探针 SIGSEGV：CFBooleanGetValue 句柄用错 → 指针截断（跨项目派发单 KIT-DEBUG-001 续） | 2026-11-08 |
 | DEBUG-004 | P0 | 看板误报「工作流可升级」：技能实体路径仍指向 ~/.dsh/skills（DEV-235 迁移遗漏）+ kit 回退路径错层 | 2026-11-16 |
+| DEBUG-005 | P1 | 看板插件拖慢会话打开：/awf/ledger 热路径 spawnSync git 阻塞事件循环 + 隐藏面板持续轮询 | 2026-12-12 |
