@@ -1,6 +1,6 @@
 ---
 name: awf-dashboard
-description: Use the Codex AWF Dashboard plugin to inspect agent-workflow ledgers and start explicitly confirmed tasks.
+description: Use the Codex AWF Dashboard plugin to inspect, preview, and edit agent-workflow tasks, or start explicitly confirmed tasks.
 ---
 
 Use the `codex-awf-dashboard` MCP tools when the user asks to inspect the
@@ -17,3 +17,8 @@ without `path` reuses the project already validated in that MCP session.
 
 Before calling `awf_start_task`, confirm the exact project, task type, and task
 ID with the user.
+
+Task details open in Markdown preview mode and can be edited in the dashboard.
+Call `awf_save_task` only after the user explicitly asks to save the displayed
+project and task. If the tool reports `ledger-changed`, reopen the task and
+reapply the edit to the latest source before saving again.

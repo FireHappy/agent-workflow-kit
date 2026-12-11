@@ -20,10 +20,11 @@ import {
   readSource,
   startTask,
   TASK_TYPES,
+  writeTaskSource,
 } from './ledger.js'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
-const VERSION = '0.1.6'
+const VERSION = '0.1.7'
 const DASHBOARD_URI = 'ui://codex-awf-dashboard/dashboard'
 const AGENTS_HOME = process.env.AGENTS_HOME || join(homedir(), '.agents')
 let boundProjectPath = null
@@ -185,6 +186,24 @@ function errorResult(code) {
   }
 }
 
+async function taskDetails(projectPath, type, file, id) {
+  const result = await readSource({ projectPath, type, file, id })
+  if (!result.ok) return result
+  const block = findBlock(result.source.content, id)
+  return {
+    ok: true,
+    task: {
+      ...result.source,
+      id,
+      type,
+      file,
+      content: block || result.source.content,
+      sourceContent: result.source.content,
+      title: block ? blockTitle(block) : id,
+    },
+  }
+}
+
 function dashboardHtml() {
   const html = readFileSync(join(ROOT, 'app/dist/index.html'), 'utf8')
   const js = readFileSync(join(ROOT, 'app/dist/app.js'), 'utf8')
@@ -196,7 +215,7 @@ const server = new McpServer(
   { name: 'codex-awf-dashboard', version: VERSION },
   {
     instructions:
-      'Use AWF Dashboard tools to inspect agent-workflow ledgers. Before a write, confirm the target project and task with the user.',
+      'Use AWF Dashboard tools to inspect agent-workflow ledgers. Before a write, confirm the target project and task with the user. Call awf_save_task only after the user explicitly confirms saving that task.',
   },
 )
 
@@ -261,19 +280,36 @@ server.registerTool('awf_get_task', {
 }, async ({ path, type, file, id }) => {
   const project = await allowedProjectPath(path)
   if (!project.ok) return errorResult(project.code)
-  const result = await readSource({ projectPath: project.path, type, file, id })
+  const result = await taskDetails(project.path, type, file, id)
   if (!result.ok) return errorResult(result.code)
-  const block = findBlock(result.source.content, id)
-  const content = block || result.source.content
   return toolResult({
     ok: true,
     project: project.path,
-    task: {
-      ...result.source,
-      content,
-      title: block ? blockTitle(block) : id,
-    },
+    task: result.task,
   }, `Read ${type}/${file}/${id} from ${project.path}.`)
+})
+
+server.registerTool('awf_save_task', {
+  title: 'Save an AWF task',
+  description: 'Save edits to one task after the user explicitly selects Save in the task editor. The original source is checked to prevent overwriting concurrent changes.',
+  inputSchema: {
+    path: z.string(),
+    type: z.enum(TASK_TYPES),
+    file: z.enum(['todo', 'current', 'done']),
+    id: z.string().regex(/^[A-Z]+-[0-9]+$/),
+    content: z.string(),
+    originalContent: z.string(),
+  },
+}, async ({ path, type, file, id, content, originalContent }) => {
+  const project = await allowedProjectPath(path)
+  if (!project.ok) return errorResult(project.code)
+  const saved = await writeTaskSource({
+    projectPath: project.path, type, file, id, content, originalContent,
+  })
+  if (!saved.ok) return errorResult(saved.code)
+  const result = await taskDetails(project.path, type, file, id)
+  if (!result.ok) return errorResult(result.code)
+  return toolResult({ ok: true, project: project.path, task: result.task }, `Saved ${type}/${file}/${id} in ${project.path}.`)
 })
 
 server.registerTool('awf_start_task', {

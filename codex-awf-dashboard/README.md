@@ -24,11 +24,17 @@ The server exposes these tools:
 - `awf_dashboard`: open the dashboard entrypoint or load one project.
 - `awf_list_projects`: list projects registered in `~/.agents/AGENTS.md`.
 - `awf_get_dashboard`: read one project's ledger.
-- `awf_get_task`: read one project-bound task source file for task details.
+- `awf_get_task`: read one project-bound task source file for task details and Markdown preview.
+- `awf_save_task`: save one task's Markdown after an explicit user save action. It checks the source snapshot before writing and preserves neighboring tasks.
 - `awf_start_task`: move a todo task into the current bucket.
 - `awf_get_archive`: inspect a completed task.
 
-Only `awf_start_task` writes project files. Project paths must be absolute and
+Task details open in Markdown preview mode and can be switched to source editing.
+Directory ledgers save only the selected task file. Legacy ledgers replace only
+the selected task block or summary row, and reject saves if the source changed
+while it was being edited.
+
+Project paths must be absolute and
 must be registered in the AWF index or be the current project containing
 `agent-workflow/project.yaml`. When no `path` is supplied, the plugin resolves
 the active Codex workspace from the local session metadata, or uses

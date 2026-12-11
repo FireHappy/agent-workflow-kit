@@ -1613,6 +1613,83 @@ export async function readSource(o) {
 }
 
 /**
+ * Save one task's markdown without overwriting neighboring task entries.
+ * Directory ledgers write the existing task file; legacy ledgers replace the
+ * selected task block or summary row in the existing bucket file.
+ */
+export async function writeTaskSource(o) {
+  const { projectPath, type, file, id, content, originalContent } = o
+  if (!TASK_TYPES.includes(type)) return { ok: false, code: 'bad-type' }
+  if (!SOURCE_FILES.includes(file)) return { ok: false, code: 'bad-file' }
+  if (!ID_RE.test(String(id || ''))) return { ok: false, code: 'bad-id' }
+  if (typeof content !== 'string' || typeof originalContent !== 'string') return { ok: false, code: 'bad-content' }
+
+  const read = await readSource({ projectPath, type, file, id })
+  if (!read.ok) return read
+  const { source } = read
+  if (source.content !== originalContent) return { ok: false, code: 'ledger-changed' }
+
+  const taskHeadings = (md) => [...String(md).matchAll(/^## \[([A-Z]+-[0-9]+)\](?:\s|$)/gm)].map((match) => match[1])
+  const hasOnlyTask = (md) => {
+    const ids = taskHeadings(md)
+    return ids.length === 1 && ids[0] === id
+  }
+  let next
+
+  if (source.id) {
+    // Directory ledger: one source file per task. The ID is immutable.
+    if (!hasOnlyTask(content)) return { ok: false, code: 'bad-content' }
+    next = content
+  } else {
+    const currentBlock = findBlock(source.content, id)
+    if (currentBlock) {
+      if (!hasOnlyTask(content)) return { ok: false, code: 'bad-content' }
+      const replaced = replaceBlockInMd(source.content, id, content)
+      if (!replaced.ok) return replaced
+      next = replaced.md
+    } else if (file === 'todo' || file === 'done') {
+      // Legacy summary rows: permit edits to only this task's row and retain
+      // every other byte from the bucket file.
+      const lines = String(source.content).split('\n')
+      const editedLines = content.split('\n')
+      const rowIndex = (items) => {
+        const matches = []
+        items.forEach((line, index) => {
+          const match = /^\|\s*([A-Z]+-[0-9]+)\s*\|/.exec(line)
+          if (match?.[1] === id) matches.push(index)
+        })
+        return matches.length === 1 ? matches[0] : -1
+      }
+      const oldIndex = rowIndex(lines)
+      const newIndex = rowIndex(editedLines)
+      if (oldIndex < 0 || newIndex < 0) return { ok: false, code: 'not-found' }
+      const parseRows = file === 'todo' ? parseTodoRows : (md) => parseDoneRows(md, Number.MAX_SAFE_INTEGER)
+      const oldRows = parseRows(source.content)
+      const newRows = parseRows(content)
+      const editedTask = newRows.find((row) => row.id === id)
+      if (!editedTask || !/^P[0-3]$/.test(editedTask.prio)) return { ok: false, code: 'bad-content' }
+      const oldOtherRows = oldRows
+        .filter((row) => row.id !== id)
+      const newOtherRows = newRows
+        .filter((row) => row.id !== id)
+      if (JSON.stringify(oldOtherRows) !== JSON.stringify(newOtherRows)) return { ok: false, code: 'bad-content' }
+      // Use the edited target row only; headers, notes, and neighboring tasks
+      // stay untouched even if the submitted buffer contains other changes.
+      lines[oldIndex] = editedLines[newIndex]
+      next = lines.join('\n')
+    } else {
+      return { ok: false, code: 'not-found' }
+    }
+  }
+
+  const latest = await readSource({ projectPath, type, file, id })
+  if (!latest.ok) return latest
+  if (latest.source.content !== originalContent) return { ok: false, code: 'ledger-changed' }
+  await writeFile(source.absPath, next, 'utf8')
+  return { ok: true, source: { type, file, id, absPath: source.absPath, content: next } }
+}
+
+/**
  * DEV-043：安全写回任务账本源文件（配合前端「打开源文件并编辑」）。
  * 白名单与 readSource 一致：type ∈ dev|debug|docs，file ∈ todo|current|done，
  * 路径固定拼接 tasks/<type>/<file>.md，无穿越面。
