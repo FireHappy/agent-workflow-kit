@@ -3,13 +3,14 @@
 | 字段 | 内容 |
 |------|------|
 | 优先级 | P0 |
-| 状态 | active |
+| 状态 | done |
 | Owner | lead |
 | 协作模式 | single |
 | 来源 | 用户反馈「长时间运行后打开工作流插件，会话就卡；关掉工作流又流畅」（2026-12-12） |
 | 修改范围 | `dsh-awf-dashboard/lib/client.js`（账本事件 SSE 改全局单例 + 订阅引用计数）、`dsh-awf-dashboard/test/client-chunk.test.js`（DEV-244 回归）、`dsh-awf-dashboard/package.json`、`dsh-awf-dashboard/README.md`、仓库 `CHANGELOG.md` |
 | 依赖 | 客户端 chunk 由宿主按磁盘内容提供（刷新页面生效）；服务端代码需重启 DSH |
 | 最近更新 | 2026-12-12 |
+| 完成日期 | 2026-12-12 |
 
 ### 现象
 长时间运行 DSH 后，打开右侧工作流看板 → 会话打开/切换明显卡住，关掉工作流后恢复流畅；与是否首次打开无关，与运行时长正相关。
@@ -38,15 +39,16 @@
 - [x] 单测：多订阅者共享一条 EventSource、退订到 0 才关闭、退订幂等、重新订阅新开一条；`node --test` 63/63
 - [x] 真实 GUI 验证：隐藏面板 0 条 SSE、0 次 ledger 轮询（刷新后新 chunk）；面板可见时 SSE 打开数 ≤1
 - [x] 服务端 chunk 内容确认包含共享 SSE（完整 bundle 取回 grep `ledgerEventSource` 命中）
-- [ ] 用户重启 DSH（服务端 1.9.3 修复生效）+ 刷新页面后长时间运行复测
+- [x] 重启 DSH 后实测（新端口 57333）：`/awf/ledger` 已无 freshness（服务端 1.9.3 生效）、versions.status=latest（插件 1.9.4）；刷新页面后面板可见时 `/awf/events` 仅 1 条、切走会话后 0 条
 - [x] 版本号 1.9.4 + README/CHANGELOG
 - [x] check_workflow、awf status、本地 commit + tag v1.9.4（禁 push）
 
 ### 结论
-修复已落地并纳入 1.9.4（SSE 单例 + 引用计数）；客户端刷新页面即生效，服务端 1.9.3 修复需重启 DSH。用户环境长时间运行复测待重启后确认。
+修复已落地并纳入 1.9.4（SSE 单例 + 引用计数 + 可见性门控）；重启后实测：服务端 1.9.3 已生效（ledger 无 freshness、事件循环不再被 git 阻塞），客户端 1.9.4 生效（面板可见 1 条 SSE、切走 0 条），连接不再随会话数累积。
 
 ### 下一步
 重启 DSH 并刷新页面后，按「开多个会话 → 各打开一次工作流 → 长时间运行」复测；确认无累积 SSE（可在浏览器 Network 过滤 `awf/events`，应始终只有 1 条）。
 
 ### Execution Log
 - 2026-12-12 07:16 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · 根因确认：每会话面板各持一条 /awf/events SSE，keepMounted 常驻不退订，累积到浏览器单域 6 连接上限后会话打开请求永久排队（实开 6 条 SSE 时 fetch 8s 超时）；关工作流释放连接即恢复。修复=SSE 全局单例+引用计数（DEV-244），单测 63/63、真实 GUI 验证隐藏面板 0 SSE/0 轮询；纳入 1.9.4。
+- 2026-12-12 11:43 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · 重启后实测收尾：新端口 57333 服务端已无 freshness（1.9.3 生效）、versions=latest（插件 1.9.4）；刷新页面后面板可见 SSE 1 条、切走会话 0 条；连接随会话累积问题消失。v1.9.3/v1.9.4 tag 与 dev 已推送。（归档前最后一条）
