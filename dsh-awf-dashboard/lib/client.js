@@ -3332,6 +3332,13 @@ window.__ModuleLoader__.load({
               id: 'awf-dashboard',
               title: 'Agent Workflow',
               description: 'agent-workflow 账本看板：当前任务 / todo 进度 / 最近完成 / 初始化引导 / 开始任务 / 归档查看',
+              // 右侧栏页签图标：better-sidebar 只认 descriptor.icon（无默认图标），
+              // 不传则页签只有文字。与对话右上角「工作流」按钮同用清单图标。
+              icon: (size) => h('svg', {
+                width: F(size || 14), height: F(size || 14),
+                'data-icon': 'dsw-icon-checklist-outline-regular',
+                'aria-hidden': 'true',
+              }, h('use', { href: '#dsw-icon-checklist-outline-regular' })),
               single: true,
               component: (tabProps) => {
                  const tp = tabProps || {}
