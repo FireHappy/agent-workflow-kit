@@ -124,6 +124,8 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 ## 变更记录
 
+- **1.9.6（DEV-245）**：修复页签/按钮图标缺失。DSH 0.3 把宿主图标符号 `dsw-icon-checklist-outline-regular` 改名为 `checklist-outline`，插件仍用旧 `<use>` 引用 → SVG 空白、显示「没有 icon」。改为**内联 SVG**（`AwfIcon`，四段 checklist 路径），同时用于 better-sidebar 页签 `descriptor.icon` 与会话头「工作流」按钮，不再依赖宿主 sprite 命名。
+
 - **1.9.5（DEBUG-007）**：适配 DSH 0.3.0-rc.1。DSH 升级后插件整包被 `incompatible-version` 拒绝（peer 声明为 `^0.2.1-rc.1`）→ 新增 `engines.dsh: ">=0.2.1-rc.1 <0.4.0-0"` 并把两个 DSH 客户端 peer 放宽到同一区间；同时移除 0.2.2-rc.2 起已删除的 `ctx.connection.requestRejection`（WebServer 路由现默认 `auth: 'required'`，准入由宿主完成，见 upgrade-guide/v0.2.2-rc.2/connection-page-peer）。profile 内 `pnpm add file:` 重装后路由全部 200、右栏新标签页菜单可见 Agent Workflow。
 
 - **1.9.4（DEBUG-006）**：修复「长时间运行后打开工作流看板，会话卡死、关掉恢复」。根因：旧实现每个面板各开一条 `/awf/events` SSE，better-sidebar `keepMounted` 又让每个会话的面板常驻不退订；浏览器单域 HTTP/1.1 只有 6 条连接，SSE 累积到上限后会话打开的所有请求永久排队（实测 6 条 SSE 时普通 `fetch('/')` 8s 不返回）。修复：账本事件 SSE 改为**模块级全局单例**（`subscribeLedgerEvents` 共享一条连接，引用计数归零才关闭），与 1.9.3 的可见性门控叠加，无论开多少面板最多 1 条 SSE。

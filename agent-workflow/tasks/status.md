@@ -32,5 +32,5 @@
 | dev | DEV-245 | P1 | Mac 健康检查技能重命名（mac-cache-maintenance → mac-health-check） | 2026-12-06 |
 | dev | DEV-246 | P1 | 工作流入口与技能生命周期治理 | 2026-12-06 |
 
-*最后更新：2026-12-13 15:41*
+*最后更新：2026-12-13 15:45*
 <!-- awf:status:end -->

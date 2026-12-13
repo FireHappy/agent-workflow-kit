@@ -2985,6 +2985,22 @@ window.__ModuleLoader__.load({
       return h('span', { style: { fontWeight: 600, fontSize: F(12) } }, 'Agent Workflow')
     }
 
+    // DEV-245：插件图标（内联 SVG）。不依赖宿主图标 sprite——DSH 0.3 把
+    //   dsw-icon-checklist-outline-regular 改名为 checklist-outline，旧 <use> 引用
+    //   会渲染成空白（页签/按钮“没有 icon”）。内联后跨版本稳定。
+    function AwfIcon(props) {
+      const size = F((props && props.size) || 14)
+      const path = (d) => h('path', { 'vector-effect': 'non-scaling-stroke', d, stroke: 'currentColor' })
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': 'true',
+      },
+        path('M3.75 6.25C4.7165 6.25 5.5 5.4665 5.5 4.5C5.5 3.5335 4.7165 2.75 3.75 2.75C2.7835 2.75 2 3.5335 2 4.5C2 5.4665 2.7835 6.25 3.75 6.25Z'),
+        path('M7.5 4.5H13.5'),
+        path('M3.75 13.25C4.7165 13.25 5.5 12.4665 5.5 11.5C5.5 10.5335 4.7165 9.75 3.75 9.75C2.7835 9.75 2 10.5335 2 11.5C2 12.4665 2.7835 13.25 3.75 13.25Z'),
+        path('M7.5 11.5H13.5'))
+    }
+
     // DEV-226：对话右上角「工作流」入口——点击直接打开右侧栏的 Agent Workflow 页签。
     // 优先 better-sidebar 的 openTab（本 profile 已装，点击展开侧边栏并聚焦页签）；
     // 未装时回退宿主 layout.openRightbar（右侧栏显示后用户点 Agent Workflow 页签）。
@@ -3277,10 +3293,7 @@ window.__ModuleLoader__.load({
           border: 'none', borderRadius: F(6), background: active ? activeBg : 'transparent',
           color: 'inherit', cursor: 'pointer', opacity: 0.82,
         },
-      }, h('svg', {
-        width: F(14), height: F(14), 'data-icon': 'dsw-icon-checklist-outline-regular',
-        'aria-hidden': 'true',
-      }, h('use', { href: '#dsw-icon-checklist-outline-regular' })))
+      }, h(AwfIcon, { size: 14 }))
     }
 
     // ---- 插件体 -----------------------------------------------------------
@@ -3334,11 +3347,7 @@ window.__ModuleLoader__.load({
               description: 'agent-workflow 账本看板：当前任务 / todo 进度 / 最近完成 / 初始化引导 / 开始任务 / 归档查看',
               // 右侧栏页签图标：better-sidebar 只认 descriptor.icon（无默认图标），
               // 不传则页签只有文字。与对话右上角「工作流」按钮同用清单图标。
-              icon: (size) => h('svg', {
-                width: F(size || 14), height: F(size || 14),
-                'data-icon': 'dsw-icon-checklist-outline-regular',
-                'aria-hidden': 'true',
-              }, h('use', { href: '#dsw-icon-checklist-outline-regular' })),
+              icon: (size) => h(AwfIcon, { size }),
               single: true,
               component: (tabProps) => {
                  const tp = tabProps || {}
@@ -3424,6 +3433,7 @@ window.__ModuleLoader__.load({
     exports.buildDeleteView = buildDeleteView
     exports.deleteReasonText = deleteReasonText
     exports.getJson = getJson
+    exports.AwfIcon = AwfIcon
     exports.subscribeLedgerEvents = subscribeLedgerEvents
     exports.isLedgerEventsOpen = () => ledgerEventSource !== null
     exports.postJson = postJson

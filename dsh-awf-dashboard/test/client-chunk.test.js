@@ -325,3 +325,16 @@ test('DEV-244 共享 SSE：多面板只开一条连接，退订到 0 才关闭',
     else global.EventSource = prev
   }
 })
+
+
+// ---- DEV-245：插件图标内联 SVG（不依赖宿主 sprite 符号名） ----
+test('DEV-245 AwfIcon：内联 SVG 四路径，不引用宿主 sprite', () => {
+  const mod = loadClient()
+  const icon = mod.AwfIcon({ size: 14 })
+  assert.equal(icon.type, 'svg')
+  assert.equal(icon.props.viewBox, '0 0 16 16')
+  assert.equal(Array.isArray(icon.children) ? icon.children.length : 1, 4, '四段 checklist 路径')
+  const text = JSON.stringify(icon)
+  assert.ok(!text.includes('dsw-icon-checklist'), '不得再引用宿主旧符号名')
+  assert.ok(!text.includes('"use"'), '不得用 <use> 引用 sprite')
+})

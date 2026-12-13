@@ -1,3 +1,8 @@
+## [1.9.6] - 2026-12-13
+
+### Fixed
+- **页签与按钮图标空白（DEV-245）**：DSH 0.3 将宿主图标符号 `dsw-icon-checklist-outline-regular` 改名为 `checklist-outline`，插件沿用的 `<use href="#dsw-icon-...">` 引用失效 → 图标渲染为空。改为内联 SVG 的 `AwfIcon`，同时用于右栏页签与对话头工作流按钮，跨 DSH 版本稳定。
+
 ## [1.9.5] - 2026-12-13
 
 ### Fixed
