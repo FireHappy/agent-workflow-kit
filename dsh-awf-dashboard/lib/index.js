@@ -784,8 +784,10 @@ async function whitelistedProjectPath(body) {
 }
 
 export function apply(ctx) {
-  // 与平台一致的认证围栏（宿主 Connection 服务，同 /api 网关准入）
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
+  // 认证围栏：WebServer 路由自 DSH 0.2.2-rc.2 起默认 auth: 'required'，未认证请求
+  // 不会进入 handler；旧 ctx.connection.requestRejection 已随 BrowserAuth 移除
+  // （upgrade-guide/v0.2.2-rc.2/connection-page-peer）。准入交给宿主，这里保持放行以兼容旧路径。
+  const fence = () => true
   const forbidden = (res) => writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

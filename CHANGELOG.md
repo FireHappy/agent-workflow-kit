@@ -1,3 +1,8 @@
+## [1.9.5] - 2026-12-13
+
+### Fixed
+- **DSH 0.3.0-rc.1 升级后看板整包被拒（DEBUG-007）**：插件 peer 声明停在 `^0.2.1-rc.1`，DSH 0.3 判定 `incompatible-version` 并跳过整包。新增 `engines.dsh: ">=0.2.1-rc.1 <0.4.0-0"` 并放宽两个 DSH 客户端 peer；移除 0.2.2-rc.2 起已删除的 `ctx.connection.requestRejection`（WebServer 路由默认 `auth: 'required'`，准入交给宿主）。重装后 `/awf/*` 路由全部 200、右栏重新出现 Agent Workflow 页签。
+
 ## [1.9.4] - 2026-12-12
 
 ### Fixed

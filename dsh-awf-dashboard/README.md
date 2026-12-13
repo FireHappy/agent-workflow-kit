@@ -124,6 +124,8 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 ## 变更记录
 
+- **1.9.5（DEBUG-007）**：适配 DSH 0.3.0-rc.1。DSH 升级后插件整包被 `incompatible-version` 拒绝（peer 声明为 `^0.2.1-rc.1`）→ 新增 `engines.dsh: ">=0.2.1-rc.1 <0.4.0-0"` 并把两个 DSH 客户端 peer 放宽到同一区间；同时移除 0.2.2-rc.2 起已删除的 `ctx.connection.requestRejection`（WebServer 路由现默认 `auth: 'required'`，准入由宿主完成，见 upgrade-guide/v0.2.2-rc.2/connection-page-peer）。profile 内 `pnpm add file:` 重装后路由全部 200、右栏新标签页菜单可见 Agent Workflow。
+
 - **1.9.4（DEBUG-006）**：修复「长时间运行后打开工作流看板，会话卡死、关掉恢复」。根因：旧实现每个面板各开一条 `/awf/events` SSE，better-sidebar `keepMounted` 又让每个会话的面板常驻不退订；浏览器单域 HTTP/1.1 只有 6 条连接，SSE 累积到上限后会话打开的所有请求永久排队（实测 6 条 SSE 时普通 `fetch('/')` 8s 不返回）。修复：账本事件 SSE 改为**模块级全局单例**（`subscribeLedgerEvents` 共享一条连接，引用计数归零才关闭），与 1.9.3 的可见性门控叠加，无论开多少面板最多 1 条 SSE。
 
 - **1.9.3（DEBUG-005）**：性能优化——打开侧边栏工作流后「会话打开变慢」。根因：`/awf/ledger` 热路径用 `spawnSync` **同步**跑 `git status --porcelain`（大仓库冷缓存实测 1.63s、热缓存 70ms，超时上限 5s），阻塞宿主 Node 事件循环，期间所有请求（含会话打开的 API 往返）排队；同时面板每 **5s** 轮询一次（与文档写的 15s 不符），better-sidebar 的 `keepMounted` 让切走的面板仍在后台轮询并各持一条 SSE。修复：git 信号改 `execFile` **异步** + 30s 进程内缓存 + 单飞；ledger 默认不再计算回填置信度（改为 `?freshness=1` 按需，面板 UI 已不展示）；轮询对齐 15s（SSE 为驱动主通道）；面板不可见（切走页签 / 收起侧栏 / 窗口后台）时暂停轮询与 SSE，重新可见时补一次刷新；字体监听去掉 `subtree/childList`（不再每次 DOM 变更触发 `getComputedStyle`）；会话头按钮观察器去掉 `childList`，减少流式输出期间的强制布局。实测（同进程同仓库）：事件循环最大滞后 44–118ms → 7–12ms；大仓库单次 ledger 68–138ms → 2–20ms。
