@@ -1,3 +1,8 @@
+## [1.9.8] - 2026-12-13
+
+### Fixed
+- **图标改回使用 DSH 官方图标组件（DEV-246）**：更正 1.9.6 的判断——DSH 0.3 的图标 symbol id 是 `dsw-icon-<glyph>-<weight>`，`dsw-icon-checklist-outline-regular` 仍然存在（`ICON_SYMBOLS` 为全部 glyph × weight 生成），并未被删除。`AwfIcon` 现在优先渲染 `@deepseek-ai/dsh-client-ui-primitives/client` 的 `IconChecklistOutlineRegular`（随宿主主题替换），模块缺失或旧宿主时才回退内联 SVG。
+
 ## [1.9.7] - 2026-12-13
 
 ### Fixed

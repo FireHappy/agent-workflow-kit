@@ -36,6 +36,18 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { createElement: h, useEffect, useState, useCallback, useRef } = React
 
+    // DEV-246：优先用 DSH 官方图标组件（@deepseek-ai/dsh-client-ui-primitives 的
+    //   IconChecklistOutlineRegular），让图标跟随宿主主题/替换规则；宿主旧版或未注入
+    //   该模块时回退到内联 SVG（AwfIcon 内）。DSH 0.3 的 symbol id 仍是
+    //   dsw-icon-checklist-outline-regular（id = dsw-icon-<glyph>-<weight>），并没有删。
+    let DSHChecklistIcon = null
+    try {
+      const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
+      if (primitives && typeof primitives.IconChecklistOutlineRegular === 'function') {
+        DSHChecklistIcon = primitives.IconChecklistOutlineRegular
+      }
+    } catch { /* 旧宿主 / 未注入 primitives → 内联回退 */ }
+
     // ---- 常量与 DSH 主题令牌 ----------------------------------------------
 
     // DEV-243：轮询周期与注释对齐（SSE 是主通道，轮询只做断线/兼容兜底）。
@@ -2990,6 +3002,7 @@ window.__ModuleLoader__.load({
     //   会渲染成空白（页签/按钮“没有 icon”）。内联后跨版本稳定。
     function AwfIcon(props) {
       const size = F((props && props.size) || 14)
+      if (DSHChecklistIcon) return h(DSHChecklistIcon, { size })
       const path = (d) => h('path', { 'vector-effect': 'non-scaling-stroke', d, stroke: 'currentColor' })
       return h('svg', {
         width: size, height: size, viewBox: '0 0 16 16', fill: 'none',

@@ -124,6 +124,8 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 ## 变更记录
 
+- **1.9.8（DEV-246）**：图标改回使用 DSH 官方图标组件。核对 0.3 的 sprite 规则（id = `dsw-icon-<glyph>-<weight>`，`ICON_SYMBOLS` 为全部 glyph × weight 生成），`dsw-icon-checklist-outline-regular` 并未删除，是我上一版判断有误。现在 `AwfIcon` 优先渲染 `@deepseek-ai/dsh-client-ui-primitives/client` 的 `IconChecklistOutlineRegular`（跟随宿主主题替换），仅在模块缺失/旧宿主时回退内联 SVG。
+
 - **1.9.7（DEV-245 续）**：补齐插件显示元数据。新增 `icon.svg`（36 viewBox 勾选清单，插件页/插件卡使用）、`locale/en.json` 与 `locale/zh.json`（`meta.title` / `meta.description`），并在清单声明 `icon`、导出 `./icon` 与 `./locale/*.json`；`scripts/sync-profile.sh` 同步 `icon.svg` 与 `locale/`。此前插件包没有任何图标资源，插件页只能落到默认图形。
 
 - **1.9.6（DEV-245）**：修复页签/按钮图标缺失。DSH 0.3 把宿主图标符号 `dsw-icon-checklist-outline-regular` 改名为 `checklist-outline`，插件仍用旧 `<use>` 引用 → SVG 空白、显示「没有 icon」。改为**内联 SVG**（`AwfIcon`，四段 checklist 路径），同时用于 better-sidebar 页签 `descriptor.icon` 与会话头「工作流」按钮，不再依赖宿主 sprite 命名。

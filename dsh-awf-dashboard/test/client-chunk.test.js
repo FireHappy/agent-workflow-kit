@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
-function loadClient() {
+function loadClient(extraModules = {}) {
   const code = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
   let loaded = null
   const fakeWindow = {}
@@ -27,6 +27,7 @@ function loadClient() {
   }
   const requireStub = (id) => {
     if (id === 'react') return reactStub
+    if (id in extraModules) return extraModules[id]
     throw new Error('chunk 不应 require 未声明的外部模块: ' + id)
   }
   const source = new Function('window', 'require', 'module', 'exports', code)
@@ -337,4 +338,14 @@ test('DEV-245 AwfIcon：内联 SVG 四路径，不引用宿主 sprite', () => {
   const text = JSON.stringify(icon)
   assert.ok(!text.includes('dsw-icon-checklist'), '不得再引用宿主旧符号名')
   assert.ok(!text.includes('"use"'), '不得用 <use> 引用 sprite')
+})
+
+
+// ---- DEV-246：优先使用 DSH 官方图标组件，缺失时回退内联 ----
+test('DEV-246 AwfIcon：宿主提供 IconChecklistOutlineRegular 时用它', () => {
+  const HostIcon = () => null
+  const mod = loadClient({ '@deepseek-ai/dsh-client-ui-primitives/client': { IconChecklistOutlineRegular: HostIcon } })
+  const icon = mod.AwfIcon({ size: 14 })
+  assert.equal(icon.type, HostIcon, '应渲染宿主图标组件')
+  assert.equal(icon.props.size, 14, '尺寸透传给宿主组件')
 })
