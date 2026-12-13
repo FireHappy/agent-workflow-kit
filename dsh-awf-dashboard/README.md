@@ -124,6 +124,8 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 ## 变更记录
 
+- **1.9.7（DEV-245 续）**：补齐插件显示元数据。新增 `icon.svg`（36 viewBox 勾选清单，插件页/插件卡使用）、`locale/en.json` 与 `locale/zh.json`（`meta.title` / `meta.description`），并在清单声明 `icon`、导出 `./icon` 与 `./locale/*.json`；`scripts/sync-profile.sh` 同步 `icon.svg` 与 `locale/`。此前插件包没有任何图标资源，插件页只能落到默认图形。
+
 - **1.9.6（DEV-245）**：修复页签/按钮图标缺失。DSH 0.3 把宿主图标符号 `dsw-icon-checklist-outline-regular` 改名为 `checklist-outline`，插件仍用旧 `<use>` 引用 → SVG 空白、显示「没有 icon」。改为**内联 SVG**（`AwfIcon`，四段 checklist 路径），同时用于 better-sidebar 页签 `descriptor.icon` 与会话头「工作流」按钮，不再依赖宿主 sprite 命名。
 
 - **1.9.5（DEBUG-007）**：适配 DSH 0.3.0-rc.1。DSH 升级后插件整包被 `incompatible-version` 拒绝（peer 声明为 `^0.2.1-rc.1`）→ 新增 `engines.dsh: ">=0.2.1-rc.1 <0.4.0-0"` 并把两个 DSH 客户端 peer 放宽到同一区间；同时移除 0.2.2-rc.2 起已删除的 `ctx.connection.requestRejection`（WebServer 路由现默认 `auth: 'required'`，准入由宿主完成，见 upgrade-guide/v0.2.2-rc.2/connection-page-peer）。profile 内 `pnpm add file:` 重装后路由全部 200、右栏新标签页菜单可见 Agent Workflow。

@@ -40,6 +40,7 @@ DSH 从 0.2.x 升级到 0.3.0-rc.1 后，右侧边栏「Agent Workflow」看板�
 - [x] 插件单测 63/63；`node --check` 通过
 - [x] 右侧栏「新标签页」菜单出现 Agent Workflow 卡片（截图 OCR 确认）
 - [x] 图标：0.3 图标符号改名（`dsw-icon-checklist-outline-regular` → `checklist-outline`）导致 `<use>` 空白；改内联 `AwfIcon`，单测 64/64
+- [x] 插件页图标/元数据：新增 `icon.svg` + `locale/{en,zh}.json`，清单声明 icon 与导出；sync-profile 同步（1.9.7）
 - [ ] 用户打开看板确认内容正常（待用户确认）
 - [ ] check_workflow、awf status、本地 commit
 
@@ -52,3 +53,4 @@ DSH 从 0.2.x 升级到 0.3.0-rc.1 后，右侧边栏「Agent Workflow」看板�
 ### Execution Log
 - 2026-12-13 15:41 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · DSH 0.3.0-rc.1 升级兼容修复：engines.dsh + peer 放宽到 <0.4.0-0，移除已删除的 requestRejection（改由 Host 默认 auth required）；profile 重装 1.9.5 + 禁用/启用 bundle 热应用；/awf/* 全部 200、单测 63/63、右栏新标签页菜单出现 Agent Workflow。
 - 2026-12-13 15:45 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · 图标空白单独定位：0.3 图标 sprite 改名（checklist-outline-regular → checklist-outline），插件旧 <use> 引用渲染为空；改为内联 AwfIcon（页签 descriptor.icon + 头部按钮共用），单测 64/64，bundle 已含 AwfIcon。
+- 2026-12-13 16:00 · log · @擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版 · 补充插件显示元数据（1.9.7）：原包无图标/ locale，插件页只能回退默认图形；新增 icon.svg（36 viewBox 勾选清单）+ locale en/zh meta，清单声明 icon 与导出 ./icon、./locale/*.json，sync-profile 同步；单测 64/64。（归档前更新）

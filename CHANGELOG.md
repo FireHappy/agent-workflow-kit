@@ -1,3 +1,8 @@
+## [1.9.7] - 2026-12-13
+
+### Fixed
+- **插件页显示默认图形/无标题描述（DEV-245）**：插件包此前没有导出图标与 locale 元数据，DSH 只能回退默认 artwork。新增 `icon.svg` 与 `locale/{en,zh}.json`（`meta.title`/`meta.description`），声明 `icon`、导出 `./icon` 与 `./locale/*.json`，并让 `scripts/sync-profile.sh` 一并同步。
+
 ## [1.9.6] - 2026-12-13
 
 ### Fixed

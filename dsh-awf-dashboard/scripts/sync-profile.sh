@@ -28,7 +28,12 @@ sync_one() {
 }
 for f in lib/index.js lib/client.js; do sync_one "$HERE/$f" "$DEST/$f"; done
 for f in src/ledger.js src/agents-poc.js src/task-protocol.js src/managed-action-agent.js; do sync_one "$HERE/$f" "$DEST/$f"; done
-for f in package.json README.md cordis.patch.yml; do sync_one "$HERE/$f" "$DEST/$f"; done
+for f in package.json README.md cordis.patch.yml icon.svg; do sync_one "$HERE/$f" "$DEST/$f"; done
+# 1.9.7：locale 元数据（插件页显示标题/描述）整目录同步
+if [ -d "$HERE/locale" ]; then
+  rm -rf "$DEST/locale"
+  cp -R "$HERE/locale" "$DEST/locale"
+fi
 # DEV-218：技能源（skills/）整目录同步（先删后拷，避免源已移除文件残留）
 if [ -d "$HERE/skills" ]; then
   rm -rf "$DEST/skills"

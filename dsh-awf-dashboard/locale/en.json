@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent Workflow",
+    "description": "agent-workflow ledger dashboard: current tasks, todo progress, recent completions, status freshness and stalled/overdue flags."
+  }
+}
