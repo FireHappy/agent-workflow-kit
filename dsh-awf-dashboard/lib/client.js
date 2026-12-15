@@ -497,18 +497,56 @@ window.__ModuleLoader__.load({
       return h(Pill, { color: st.color, variant: st.ring ? 'ring' : 'soft', dot: true }, st.label)
     }
 
-    /** 分区标题：渐变短竖条 + 标签 + 可选计数（DEV-024：间距与字号统一 12px 档）。 */
-    function SectionTitle({ label, count }) {
+    /** 分区图标：三块看板各自语义的 14px 线性图标（内联 SVG，不依赖宿主符号）。 */
+    function SectionIcon({ name }) {
+      const base = {
+        width: F(14), height: F(14), viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round',
+        strokeLinejoin: 'round', 'aria-hidden': 'true',
+        'data-section-icon': name,
+      }
+      if (name === 'current') {
+        // 当前任务：圆形播放键（进行中）
+        return h('svg', base,
+          h('circle', { cx: 8, cy: 8, r: 6.25 }),
+          h('path', { d: 'M6.6 5.4v5.2l4.2-2.6z', fill: 'currentColor', stroke: 'none' }))
+      }
+      if (name === 'todo') {
+        // 待办：空白勾选框 + 清单行
+        return h('svg', base,
+          h('rect', { x: 2.1, y: 3.2, width: 3.4, height: 3.4, rx: 1 }),
+          h('path', { d: 'M8.1 4.9h5.8' }),
+          h('rect', { x: 2.1, y: 9.4, width: 3.4, height: 3.4, rx: 1 }),
+          h('path', { d: 'M8.1 11.1h5.8' }))
+      }
+      // 最近完成：对勾圆环（已完成）
+      return h('svg', base,
+        h('circle', { cx: 8, cy: 8, r: 6.25 }),
+        h('path', { d: 'M5.3 8.2l1.9 1.9 3.6-3.8' }))
+    }
+
+    // 分区语义色：当前任务=品牌蓝（进行中）/ 待办=琥珀（待处理）/ 最近完成=成功绿（已结束）
+    const SECTION_TONE = {
+      current: { color: C.accent, tint: C.businessT },
+      todo: { color: C.warn, tint: C.warnT },
+      done: { color: C.success, tint: C.successT },
+    }
+
+    /** 分区标题：语义色图标牌 + 标签 + 可选计数（色调/字形按分区区分；间距与字号沿用 12px 档）。 */
+    function SectionTitle({ label, count, section }) {
+      const tone = SECTION_TONE[section] || SECTION_TONE.current
       return h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, margin: '16px 0 10px' } },
         h('span', {
           style: {
-            width: 3, height: 13, borderRadius: 2, flexShrink: 0,
-            background: 'linear-gradient(180deg, ' + C.accent + ', ' + C.success + ')',
+            width: 22, height: 22, borderRadius: 6, flexShrink: 0, boxSizing: 'border-box',
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            color: tone.color, background: tone.tint,
+            border: '1px solid color-mix(in srgb, ' + tone.color + ' 22%, transparent)',
           },
-        }),
+        }, h(SectionIcon, { name: section })),
         h('span', { style: { fontSize: F(12), fontWeight: 700, letterSpacing: '.02em', color: C.text } }, label),
         count != null
-          ? h('span', { style: { fontSize: F(11), color: C.faint, background: C.hover, padding: '0 6px', borderRadius: 999, lineHeight: '16px' } }, String(count))
+          ? h('span', { style: { fontSize: F(11), color: tone.color, background: tone.tint, padding: '0 6px', borderRadius: 999, lineHeight: '16px', fontWeight: 600 } }, String(count))
           : null)
     }
 
@@ -2888,7 +2926,7 @@ window.__ModuleLoader__.load({
           copyBtn)))
 
       // ---- 当前任务（DEV-024：宽面板两列网格，窄面板 auto-fit 自动回退单列）
-      items.push(h(SectionTitle, { key: 'cur-h', label: '当前任务', count: ledger.current.length }))
+      items.push(h(SectionTitle, { key: 'cur-h', label: '当前任务', count: ledger.current.length, section: 'current' }))
       if (ledger.current.length > 0) {
         const taskCards = []
         ledger.current.forEach((t, i) => {
@@ -2929,7 +2967,7 @@ window.__ModuleLoader__.load({
       for (const r of todoRows) {
         if (r.type === 'dev' || r.type === 'debug' || r.type === 'docs') todoCounts[r.type]++
       }
-      items.push(h(SectionTitle, { key: 'todo-h', label: '待办' }))
+      items.push(h(SectionTitle, { key: 'todo-h', label: '待办', section: 'todo' }))
       const cardChildren = []
       cardChildren.push(h('div', { key: 'toggle', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' } },
         h(TypeToggle, { value: selType, counts: todoCounts, onChange: U.onTodoTypeChange })))
@@ -2966,7 +3004,7 @@ window.__ModuleLoader__.load({
 
       // ---- 最近完成（仅 5 条，可点击查看归档）
       if (recent.length > 0) {
-        items.push(h(SectionTitle, { key: 'recent-h', label: '最近完成', count: recent.length }))
+        items.push(h(SectionTitle, { key: 'recent-h', label: '最近完成', count: recent.length, section: 'done' }))
         items.push(h('div', { key: 'recent' },
           recent.map((r, i) => h(RecentRow, { key: 'recent-' + i, r, onOpen: U.onOpenArchive }))))
       }

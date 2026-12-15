@@ -349,3 +349,21 @@ test('DEV-246 AwfIcon：宿主提供 IconChecklistOutlineRegular 时用它', () 
   assert.equal(icon.type, HostIcon, '应渲染宿主图标组件')
   assert.equal(icon.props.size, 14, '尺寸透传给宿主组件')
 })
+
+// ---- SECTION-ICON：当前任务/待办/最近完成 三个分区各有独立图标与语义色 ----
+test('SECTION-ICON 分区标题：当前任务/待办/最近完成 图标各不相同', () => {
+  const mod = loadClient()
+  const ledger = {
+    project: { name: 'demo', path: '/tmp/demo' },
+    current: [{ id: 'DEV-1', type: 'dev', status: 'active', prio: 'P1', title: '任务一', owner: 'lead' }],
+    todo: [{ type: 'dev', rows: [{ id: 'DEV-2', prio: 'P1', desc: '待办一' }] }],
+    recent: [{ id: 'DEV-0', type: 'dev', date: '12-01', desc: '已完成' }],
+  }
+  const items = mod.renderLedgerBody(ledger, { onOpenSource: () => {}, onOpenArchive: () => {} })
+  const icons = findNodes(items, (n) => n && n.props && typeof n.props['data-section-icon'] === 'string')
+  assert.deepEqual(icons.map((n) => n.props['data-section-icon']), ['current', 'todo', 'done'])
+  const shapes = icons.map((n) => JSON.stringify(n.children))
+  assert.equal(new Set(shapes).size, 3, '三个分区图标形状必须互不相同（不能同一个 glyph 复用）')
+  const labels = findNodes(items, (n) => n && n.props && n.props.style && n.props.style.fontWeight === 700 && n.props.style.letterSpacing === '.02em').map((n) => textOf(n))
+  for (const label of ['当前任务', '待办', '最近完成']) assert.ok(labels.includes(label), '缺少分区标签 ' + label)
+})

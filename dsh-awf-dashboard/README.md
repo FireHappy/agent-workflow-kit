@@ -124,6 +124,8 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 ## 变更记录
 
+- **1.9.9**：看板分区标题图标重设计——当前任务 / 待办 / 最近完成不再共用同一条渐变竖条，改为三套语义色图标牌（品牌蓝·圆形播放键 / 琥珀·勾选框清单 / 成功绿·对勾圆环），计数 chip 跟随分区色调；图标为 14px 内联 SVG（`SectionIcon`）。
+
 - **1.9.8（DEV-246）**：图标改回使用 DSH 官方图标组件。核对 0.3 的 sprite 规则（id = `dsw-icon-<glyph>-<weight>`，`ICON_SYMBOLS` 为全部 glyph × weight 生成），`dsw-icon-checklist-outline-regular` 并未删除，是我上一版判断有误。现在 `AwfIcon` 优先渲染 `@deepseek-ai/dsh-client-ui-primitives/client` 的 `IconChecklistOutlineRegular`（跟随宿主主题替换），仅在模块缺失/旧宿主时回退内联 SVG。
 
 - **1.9.7（DEV-245 续）**：补齐插件显示元数据。新增 `icon.svg`（36 viewBox 勾选清单，插件页/插件卡使用）、`locale/en.json` 与 `locale/zh.json`（`meta.title` / `meta.description`），并在清单声明 `icon`、导出 `./icon` 与 `./locale/*.json`；`scripts/sync-profile.sh` 同步 `icon.svg` 与 `locale/`。此前插件包没有任何图标资源，插件页只能落到默认图形。
