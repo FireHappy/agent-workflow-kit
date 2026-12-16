@@ -471,6 +471,27 @@ async function versionStatus(projectPath) {
 const ledgerWatchers = new Map()
 /** 挂起的 SSE 客户端（res 上注册了 close 清理）。 */
 const sseClients = new Set()
+// DEBUG-008：一次 `awf status` 会批量重写上百个任务 md（内容不变、mtime 变），
+//   fs.watch 逐文件发事件（实测 317 次）→ 每个客户端 317 次全量 /awf/ledger 重载。
+//   每个项目 250ms 尾沿防抖合并：一批写入只广播一次。
+const ledgerBroadcastTimers = new Map()
+const LEDGER_BROADCAST_DEBOUNCE_MS = 250
+// DEBUG-008：短 TTL 读缓存——同一项目多个面板同时刷新只读一次磁盘；
+//   广播时立即失效，无 watcher 时靠 1s TTL 兜底。
+const ledgerReadCache = new Map()
+const LEDGER_READ_CACHE_TTL_MS = 1000
+
+/** 合并同一项目的一批文件事件，静默 250ms 后才广播一次。 */
+function scheduleLedgerBroadcast(projectPath) {
+  const prev = ledgerBroadcastTimers.get(projectPath)
+  if (prev) clearTimeout(prev)
+  const timer = setTimeout(() => {
+    ledgerBroadcastTimers.delete(projectPath)
+    broadcastLedgerChange(projectPath)
+  }, LEDGER_BROADCAST_DEBOUNCE_MS)
+  if (timer && typeof timer.unref === 'function') timer.unref()
+  ledgerBroadcastTimers.set(projectPath, timer)
+}
 
 /** 监听项目的 tasks 目录，文件变化（任何写者）→ 广播 {projectPath}。返回 watcher（测试可 close）。 */
 function watchProjectLedger(projectPath) {
@@ -481,7 +502,7 @@ function watchProjectLedger(projectPath) {
     watcher = watch(tasksDir, { recursive: true }, (_event, filename) => {
       if (!filename) return
       const name = String(filename)
-      if (/\.md$/.test(name)) broadcastLedgerChange(projectPath)
+      if (/\.md$/.test(name)) scheduleLedgerBroadcast(projectPath)
     })
   } catch {
     return undefined // 目录不存在/watch 不支持时降级为轮询
@@ -492,6 +513,7 @@ function watchProjectLedger(projectPath) {
 
 /** 向所有挂起 SSE 客户端广播账本变更事件。 */
 function broadcastLedgerChange(projectPath) {
+  ledgerReadCache.delete(projectPath)
   const payload = JSON.stringify({ type: 'ledger-changed', projectPath })
   for (const res of sseClients) {
     try { res.write(`data: ${payload}\n\n`) } catch { /* 断开的连接由其 close 清理 */ }
@@ -858,9 +880,24 @@ export function apply(ctx) {
           writeError(res, 400, 'bad-request', 'path 必须是含 agent-workflow/project.yaml 的绝对项目根目录')
           return
         }
-        const ledger = await ledgerOf(path)
+        // DEBUG-008：1s 读缓存（freshness 请求不缓存）。同一项目多面板几乎同时刷新时
+        //   只做一次全量 ledgerOf（扫描全部任务 md）；广播到达立即失效。
+        const cached = query.freshness === '1' ? undefined : ledgerReadCache.get(path)
+        let ledger
         let versions = null
-        try { versions = await versionStatus(path) } catch { /* 版本信号不可读不影响账本 */ }
+        if (cached && Date.now() - cached.at < LEDGER_READ_CACHE_TTL_MS) {
+          ledger = cached.ledger
+          versions = cached.versions
+        } else {
+          ledger = await ledgerOf(path)
+          try { versions = await versionStatus(path) } catch { /* 版本信号不可读不影响账本 */ }
+          if (query.freshness !== '1') {
+            ledgerReadCache.set(path, { at: Date.now(), ledger, versions })
+            if (ledgerReadCache.size > 64) {
+              ledgerReadCache.delete(ledgerReadCache.keys().next().value)
+            }
+          }
+        }
         // DEV-036 L1：任务级回填置信度。
         // DEV-243：改为按需计算（?freshness=1）——看板 UI 已不展示置信度，只有回填动作的
         //   reason 用到；原实现每次轮询都跑 git signal，热路径纯浪费且曾同步阻塞事件循环。
@@ -1897,6 +1934,11 @@ export function apply(ctx) {
   // DEV-033 块 B：插件卸载时关闭全部账本文件监听（防热重载泄漏 watcher 句柄）。
   return () => {
     actionJobs.clear()
+    for (const [path, timer] of ledgerBroadcastTimers) {
+      try { clearTimeout(timer) } catch { /* 已清理 */ }
+      ledgerBroadcastTimers.delete(path)
+    }
+    ledgerReadCache.clear()
     for (const [path, watcher] of ledgerWatchers) {
       try { watcher.close() } catch { /* 已关闭 */ }
       ledgerWatchers.delete(path)

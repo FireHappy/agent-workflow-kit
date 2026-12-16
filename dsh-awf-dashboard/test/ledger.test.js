@@ -1138,3 +1138,77 @@ test('DEV-243 /awf/ledger：置信度改为按需（默认不带 freshness）', 
     await (await import('node:fs/promises')).rm(root, { recursive: true, force: true })
   }
 })
+
+// ---- DEBUG-008：越用越卡回归（事件风暴合并 + 读缓存） ----
+
+test('DEBUG-008 watcher 广播合并：批量写入只广播少量事件（不再逐文件广播）', async () => {
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises')
+  const { watchProjectLedger, sseClients, ledgerWatchers } = await import('../lib/index.js')
+  const root = await mkdtemp(join(tmpdir(), 'awf-debounce-'))
+  const tasksDir = join(root, 'agent-workflow', 'tasks')
+  await mkdir(tasksDir, { recursive: true })
+  const frames = []
+  const client = {
+    write: (s) => { if (String(s).indexOf('ledger-changed') >= 0) frames.push(String(s)) },
+    setHeader() {}, end() {}, on() {},
+  }
+  sseClients.add(client)
+  const watcher = watchProjectLedger(root)
+  try {
+    for (let i = 0; i < 20; i++) await writeFile(join(tasksDir, 'DEV-' + i + '.md'), '# ' + i, 'utf8')
+    await new Promise((r) => setTimeout(r, 900))
+    assert.ok(frames.length >= 1, '应至少广播一次')
+    assert.ok(frames.length <= 4, '20 次写入应合并为少量广播，实际 ' + frames.length)
+  } finally {
+    try { watcher.close() } catch { /* 已关闭 */ }
+    ledgerWatchers.delete(root)
+    sseClients.delete(client)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('DEBUG-008 /awf/ledger：1s 读缓存合并同项目连续读取，过期后重读磁盘', async () => {
+  const { apply } = await import('../lib/index.js')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises')
+  const routes = new Map()
+  const ctx = {
+    effect: (fn) => fn(),
+    webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {} } },
+    connection: { requestRejection: () => undefined },
+    get: () => undefined,
+    inject: () => () => {},
+    slots: { inject: () => () => {}, register: () => () => {} },
+  }
+  apply(ctx)
+  const root = await mkdtemp(join(tmpdir(), 'awf-cache-008-'))
+  try {
+    await dirFixture(root).write()
+    await writeFile(join(root, 'agent-workflow', 'project.yaml'), 'name: fx\npurpose: 缓存回归\n', 'utf8')
+    const call = () => new Promise((resolvePromise) => {
+      const req = { method: 'GET', url: '/awf/ledger?path=' + encodeURIComponent(root) }
+      const res = {
+        statusCode: 0,
+        setHeader() {},
+        end(body) { try { resolvePromise(JSON.parse(body)) } catch { resolvePromise({ crash: body }) } },
+      }
+      Promise.resolve(routes.get('/awf/ledger')(req, res)).catch((e) => resolvePromise({ crash: String(e) }))
+    })
+    const a = await call()
+    assert.equal(a.ok, true)
+    assert.equal(a.ledger.current.length, 1)
+    // 窗口内新增一个当前任务文件（无 watcher 失效）→ 仍返回缓存结果
+    const src = await readFile(join(root, 'agent-workflow', 'tasks', 'dev', 'current', 'DEV-301.md'), 'utf8')
+    await writeFile(join(root, 'agent-workflow', 'tasks', 'dev', 'current', 'DEV-309.md'), src.replaceAll('DEV-301', 'DEV-309'), 'utf8')
+    const b = await call()
+    assert.equal(b.ledger.current.length, 1, '1s 窗口内应复用缓存')
+    await new Promise((r) => setTimeout(r, 1100))
+    const c = await call()
+    assert.equal(c.ledger.current.length, 2, 'TTL 过期后应重读磁盘')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

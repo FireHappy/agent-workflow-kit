@@ -1,3 +1,12 @@
+## [1.9.10] - 2026-12-16
+
+### Fixed
+- **工作流插件「越用越卡」（DEBUG-008）**：三处随会话数/文件数线性增长的负载。
+  1. **每个会话头按钮各挂一套 watcher**：`OpenWorkflowButton` 每个实例都有 body 级 `MutationObserver`（attributes）+ 500ms `setInterval`，回调里各自 `querySelector` + `getBoundingClientRect` + `innerText`（强制布局）；宿主按会话保留隐藏 header DOM，实例随会话数增长。改为模块级共享 watcher（单 observer + 单 interval + 单次可见性判定，结果变化才通知；订阅者归零即停）。
+  2. **服务端 watcher 逐文件广播**：`fs.watch` 每个 `.md` 事件直接 `broadcastLedgerChange`；一次 `awf status` 会改写 163 个任务文件 → 实测 317 条 `ledger-changed`，每个已挂载面板各触发一次全量 `ledgerOf`。改为 250ms 尾沿合并广播（一次状态刷新只广播 1 次），客户端 SSE 突发再合并 200ms。
+  3. **`/awf/ledger` 无读缓存**：每次全量读任务文件 + `versionStatus`。加 1s TTL 读缓存（≤64 项），账本变更/写入即失效，`?freshness=1` 不走缓存。
+- 新增回归用例 2 个（watcher 广播合并、读缓存 TTL），插件单测 68/68。
+
 ## [1.9.9] - 2026-12-15
 
 ### Changed

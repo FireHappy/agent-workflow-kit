@@ -2057,10 +2057,16 @@ window.__ModuleLoader__.load({
         //   原因：better-sidebar keepMounted 让每个会话的面板常驻，旧实现每份面板
         //   各持一条 /awf/events；HTTP/1.1 单域 6 连接上限被占满后，会话打开等所有
         //   请求会永久排队（实测 6 条 SSE 时普通 fetch 8s 不返回）。单例后至多 1 条。
+        // DEBUG-008：事件突发时客户端也合并刷新（200ms 内多次事件只触发一次 loadLedger）。
+        let reloadTimer = 0
+        const scheduleReload = () => {
+          if (reloadTimer) return
+          reloadTimer = setTimeout(() => { reloadTimer = 0; loadLedger() }, 200)
+        }
         const unsubscribe = subscribeLedgerEvents((msg) => {
           if (msg && msg.projectPath === selected) {
             if (msg.type === 'ledger-changed' || msg.type === 'upgrade-complete') {
-              loadLedger()
+              scheduleReload()
               // DEV-041：完成回调（无论成功/失败）都结束「升级整理中」态，
               //   失败时 loadLedger 刷新后版本仍 outdated，用户可再次发起升级
               if (msg.type === 'upgrade-complete') setUpgrading(false)
@@ -2069,6 +2075,7 @@ window.__ModuleLoader__.load({
         })
         return () => {
           clearInterval(t)
+          clearTimeout(reloadTimer)
           unsubscribe()
         }
       }, [loadLedger, selected, paneVisible])
@@ -3052,6 +3059,89 @@ window.__ModuleLoader__.load({
         path('M7.5 11.5H13.5'))
     }
 
+    // ---- DEBUG-008：工作流按钮高亮态——模块级共享 watcher（防「越用越卡」）------------
+    //   旧实现每个 OpenWorkflowButton 实例各自挂一个 body MutationObserver + 500ms
+    //   interval，回调里各自 querySelector + getBoundingClientRect + innerText（强制布局）。
+    //   宿主按会话保留隐藏的 header DOM（每个会话各一份）→ 会话越开越多，实例线性增长。
+    //   现在所有按钮共享 1 个 observer + 1 个 interval + 1 次可见性计算，结果广播给订阅者。
+    const wfVisSubscribers = new Set()
+    let wfVisObserver = null
+    let wfVisTimer = 0
+    let wfVisRaf = 0
+    let wfVisLast = null
+
+    function awfRightbarRoot() {
+      try { return document.querySelector('[class*="rightbar"],[class*="Rightbar"]') || null } catch { return null }
+    }
+
+    function awfRightbarOpen() {
+      const root = awfRightbarRoot()
+      if (!root) return false
+      try {
+        const r = root.getBoundingClientRect()
+        return r.width > 0 && r.height > 0
+      } catch { return false }
+    }
+
+    function awfWorkflowVisible() {
+      const root = awfRightbarRoot()
+      if (!root) return false
+      try {
+        const r = root.getBoundingClientRect()
+        if (!(r.width > 0 && r.height > 0)) return false
+        const text = root.innerText || ''
+        return text.indexOf('当前任务') >= 0
+          || text.indexOf('工作流已最新') >= 0
+          || text.indexOf('最近完成') >= 0
+          || text.indexOf('待办') >= 0
+      } catch { return false }
+    }
+
+    function wfVisRefresh() {
+      const v = awfWorkflowVisible()
+      if (v === wfVisLast) return
+      wfVisLast = v
+      for (const fn of Array.from(wfVisSubscribers)) {
+        try { fn(v) } catch { /* 忽略 */ }
+      }
+    }
+
+    function wfVisSchedule() {
+      if (wfVisRaf) return
+      wfVisRaf = (typeof requestAnimationFrame === 'function')
+        ? requestAnimationFrame(() => { wfVisRaf = 0; wfVisRefresh() })
+        : 0
+      if (!wfVisRaf) wfVisRefresh()
+    }
+
+    /** 订阅「工作流页签当前可见」（所有按钮共用一套检测）；返回退订函数（可重复调用）。 */
+    function subscribeWorkflowVisible(listener) {
+      wfVisSubscribers.add(listener)
+      if (!wfVisObserver) {
+        try {
+          wfVisObserver = new MutationObserver(wfVisSchedule)
+          wfVisObserver.observe(document.body, {
+            subtree: true, attributes: true,
+            attributeFilter: ['aria-selected', 'class', 'style', 'hidden'],
+          })
+        } catch { wfVisObserver = null }
+        wfVisTimer = setInterval(wfVisSchedule, 500)
+      }
+      wfVisSchedule()
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        wfVisSubscribers.delete(listener)
+        if (wfVisSubscribers.size === 0) {
+          try { if (wfVisObserver) wfVisObserver.disconnect() } catch { /* 忽略 */ }
+          wfVisObserver = null
+          clearInterval(wfVisTimer); wfVisTimer = 0
+          wfVisLast = null // 下次订阅必须重新触发一次判定
+        }
+      }
+    }
+
     // DEV-226：对话右上角「工作流」入口——点击直接打开右侧栏的 Agent Workflow 页签。
     // 优先 better-sidebar 的 openTab（本 profile 已装，点击展开侧边栏并聚焦页签）；
     // 未装时回退宿主 layout.openRightbar（右侧栏显示后用户点 Agent Workflow 页签）。
@@ -3061,19 +3151,8 @@ window.__ModuleLoader__.load({
       const [active, setActive] = useState(false)
       const savedRef = useRef(null)
 
-      const rightbarRoot = () => {
-        try {
-          return document.querySelector('[class*="rightbar"],[class*="Rightbar"]') || null
-        } catch { return null }
-      }
-      const rightbarOpen = () => {
-        const root = rightbarRoot()
-        if (!root) return false
-        try {
-          const r = root.getBoundingClientRect()
-          return r.width > 0 && r.height > 0
-        } catch { return false }
-      }
+      const rightbarRoot = () => awfRightbarRoot()
+      const rightbarOpen = () => awfRightbarOpen()
       // 元素是否真正可见：宿主会在 DOM 里保留大量 w/h=0 的隐藏占位按钮
       // （例如每个会话各自的「收起右侧边栏」），按选择器顺序取第一个会命中隐藏按钮，
       // 点击无效 → 表现为「切换会话后工作流按钮失效」。
@@ -3136,18 +3215,7 @@ window.__ModuleLoader__.load({
           }) || null
         } catch { return null }
       }
-      const isWorkflowVisible = () => {
-        if (!rightbarOpen()) return false
-        const root = rightbarRoot()
-        if (!root) return false
-        try {
-          const text = root.innerText || ''
-          return text.indexOf('当前任务') >= 0
-            || text.indexOf('工作流已最新') >= 0
-            || text.indexOf('最近完成') >= 0
-            || text.indexOf('待办') >= 0
-        } catch { return false }
-      }
+      const isWorkflowVisible = () => awfWorkflowVisible()
 
       const moveTo = (el) => {
         try {
@@ -3171,36 +3239,9 @@ window.__ModuleLoader__.load({
         setActive(false)
       }, [props.sessionId])
 
-      useEffect(() => {
-        let raf = 0
-        const update = () => {
-          if (raf) return
-          raf = (typeof requestAnimationFrame === 'function')
-            ? requestAnimationFrame(() => { raf = 0; setActive(isWorkflowVisible()) })
-            : 0
-          if (!raf) setActive(isWorkflowVisible())
-        }
-        update()
-        let obs = null
-        try {
-          // DEV-243：去掉 childList 监听——流式输出/会话打开时整棵 body 每次变更都会
-          //   触发回调（内部还要 getBoundingClientRect + innerText 强制布局）；属性变化
-          //   + 500ms 定时器已足够反映页签激活/收起。
-          obs = new MutationObserver(update)
-          obs.observe(document.body, {
-            subtree: true, attributes: true,
-            attributeFilter: ['aria-selected', 'class', 'style', 'hidden'],
-          })
-        } catch { /* 忽略 */ }
-        const timer = setInterval(update, 500)
-        const t300 = setTimeout(update, 300)
-        return () => {
-          try { if (obs) obs.disconnect() } catch { /* 忽略 */ }
-          clearInterval(timer)
-          clearTimeout(t300)
-          if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
-        }
-      }, [])
+      // DEBUG-008：不再每个按钮各挂一套 observer/interval，改订阅模块级共享 watcher
+      //   （单 observer + 单 interval + 单次可见性计算；无订阅者时全部停掉）。
+      useEffect(() => subscribeWorkflowVisible((v) => setActive(v)), [])
 
       const open = () => {
         const layout = ctx && typeof ctx.get === 'function' ? ctx.get('layout') : null
