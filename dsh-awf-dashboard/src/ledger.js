@@ -13,6 +13,21 @@ import { execFile } from 'node:child_process'
 export const AGENTS_HOME_DEFAULT = join(homedir(), '.agents')
 export const TASK_TYPES = ['dev', 'debug', 'docs']
 
+// 账本文件读/解析增量缓存（ledgerOf 热路径）。
+//   账本用久了 done 任务文件会越来越多；每次 /awf/ledger 若都全量 readFile + 解析 done，
+//   会随文件数线性变慢（打开会话时触发的账本加载也在同一路径上）。这里按
+//   「绝对路径 + mtimeMs:size」缓存文件文本与 done 解析结果：没变的文件只 stat，
+//   不重读、不重解析；内容/大小/时间变了才重新读并解析。
+const ledgerTextCache = new Map() // abs path → { key, text }
+const ledgerDoneRowsCache = new Map() // abs path → { key, rows }
+const LEDGER_FILE_CACHE_MAX = 4096
+
+/** 清空账本增量缓存（测试 / 显式回收内存）。 */
+export function clearLedgerCaches() {
+  ledgerTextCache.clear()
+  ledgerDoneRowsCache.clear()
+}
+
 // ---------------------------------------------------------------------------
 // 通用小工具
 // ---------------------------------------------------------------------------
@@ -415,11 +430,22 @@ export async function ledgerOf(projectPath) {
   let statusMtime = 0
 
   const fileContent = {}
+  const fileKeys = {}
   for (const f of ledgerFiles) {
     try {
       const st = await stat(f)
       if (st.mtimeMs > maxLedgerMtime) maxLedgerMtime = st.mtimeMs
-      fileContent[f] = await readFile(f, 'utf8')
+      const key = st.mtimeMs + ':' + st.size
+      fileKeys[f] = key
+      const cached = ledgerTextCache.get(f)
+      if (cached && cached.key === key) {
+        fileContent[f] = cached.text
+      } else {
+        const text = await readFile(f, 'utf8')
+        if (ledgerTextCache.size >= LEDGER_FILE_CACHE_MAX) ledgerTextCache.clear()
+        ledgerTextCache.set(f, { key, text })
+        fileContent[f] = text
+      }
     } catch { /* 忽略竞态 */ }
   }
   try {
@@ -462,7 +488,18 @@ export async function ledgerOf(projectPath) {
     const md = fileContent[file]
     if (md === undefined) continue
     // DEV-102：全量收集行式+块式记录（不截断），聚合末尾统一全局排序取前 8
-    for (const r of parseDoneRows(md, Number.MAX_SAFE_INTEGER)) recent.push({ type, ...r })
+    // 解析结果按文件 key 缓存：done 文件是账本体积的大头，内容没变就不重复解析。
+    const key = fileKeys[file] || ''
+    const cached = ledgerDoneRowsCache.get(file)
+    let rows
+    if (cached && cached.key === key) {
+      rows = cached.rows
+    } else {
+      rows = parseDoneRows(md, Number.MAX_SAFE_INTEGER)
+      if (ledgerDoneRowsCache.size >= LEDGER_FILE_CACHE_MAX) ledgerDoneRowsCache.clear()
+      ledgerDoneRowsCache.set(file, { key, rows })
+    }
+    for (const r of rows) recent.push({ type, ...r })
   }
 
   // status.md 新鲜度：status mtime 不低于任一账本文件 mtime（500ms 容差）

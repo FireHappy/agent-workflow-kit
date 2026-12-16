@@ -1212,3 +1212,30 @@ test('DEBUG-008 /awf/ledger：1s 读缓存合并同项目连续读取，过期�
     await rm(root, { recursive: true, force: true })
   }
 })
+
+// ---- DEBUG-008 续：ledgerOf 增量缓存（mtime+size 键）：未变复用、变了重读 ----
+test('DEBUG-008 ledgerOf 增量缓存：未变文件复用缓存，修改/新增文件后结果更新', async () => {
+  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { ledgerOf, clearLedgerCaches } = await import('../src/ledger.js')
+  const root = await mkdtemp(join(tmpdir(), 'awf-ledger-cache-'))
+  try {
+    clearLedgerCaches()
+    await dirFixture(root).write()
+    const a = await ledgerOf(root)
+    const b = await ledgerOf(root)
+    assert.deepEqual(b.recent.map((r) => r.id), a.recent.map((r) => r.id), '缓存命中结果应一致')
+    const doneFile = join(root, 'agent-workflow', 'tasks', 'dev', 'done', 'DEV-302.md')
+    const old = await readFile(doneFile, 'utf8')
+    await writeFile(doneFile, old + '\n\n## [DEV-399] 追加的已完成任务\n\n| 字段 | 内容 |\n|------|------|\n| 优先级 | P1 |\n| 状态 | done |\n| 完成日期 | 2026-11-05 |\n', 'utf8')
+    const c = await ledgerOf(root)
+    assert.ok(c.recent.some((r) => r.id === 'DEV-399'), '修改后的 done 文件必须被重读解析')
+    await new Promise((r) => setTimeout(r, 5))
+    await writeFile(doneFile, old, 'utf8')
+    const d = await ledgerOf(root)
+    assert.equal(d.recent.some((r) => r.id === 'DEV-399'), false, '回写后 mtime 变化必须使缓存失效')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
