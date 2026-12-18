@@ -26,12 +26,13 @@
 | SP-20261215-01 | 2026-12-15 | 2026-12-16 | README 截图的隐私门禁（裁掉本机路径/用户名再提交） | 2026-12-15 复盘：README 截图全量路径；12-16 报告复提 | 用 `grep` 查 README 引用的截图，人工确认无 `/Users/`、用户名、密钥 | pending | 未回复 |
 | SP-20261216-01 | 2026-12-16 | 2026-12-18 | 看板长跑 soak（切页/记账稳定内存） | DEBUG-008：4 天第 3 次看板性能问题（12-16 复盘） | 长跑记录 + 内存曲线；只读验证 | pending | 未回复 |
 | SP-20261216-02 | 2026-12-16 | 2026-12-17 | mrc-server versionCode 前置硬闸 | 12-16 复盘：mrc 1.4.8 因 versionCode 返工/回退；12-17 补发 | 在构建前检查 versionCode 单调 + tag 对应 | pending | 未回复 |
-| SP-20261216-03 | 2026-12-16 | 2026-12-18 | dev/docs/release 收尾记录 `awf skill-event complete/friction` | `agent-workflow/tasks/skill-usage.log` 到 12-18 只有 12-06 两条 trigger，无 complete/friction；12-16、12-18 两次复提 | 三个技能各加一条收尾命令；`awf skill-event` 实际写出一条 | accepted | 2026-12-18 用户「2，3 做了」→ DEV-247 |
-| SP-20261218-01 | 2026-12-18 | 2026-12-18 | 多仓 Release tag 一致性检查 | 12-18 复盘：UXR_INV_1.8.6 四仓 tag 移动，存在漂移风险 | 只读脚本比对同版本 tag 的 commit 与版本文件 | accepted | 2026-12-18 用户「1 也做了吧」→ DEV-248 |
-| SP-20261218-02 | 2026-12-18 | 2026-12-18 | skill-evolution 提案台账 | 12-18 复盘：提案散落聊天、多次重复；12-16 也提过「提案台账」 | 台账存在，日报写「新增/沿用/状态变化」，无重复 ID | accepted | 2026-12-18 用户「2，3 做了」→ DEV-247 |
+| SP-20261216-03 | 2026-12-16 | 2026-12-18 | dev/docs/release 收尾记录 `awf skill-event complete/friction` | `agent-workflow/tasks/skill-usage.log` 到 12-18 只有 12-06 两条 trigger，无 complete/friction；12-16、12-18 两次复提 | 三个技能各加一条收尾命令；`awf skill-event` 实际写出一条 | done | DEV-247 · a5e5577 · smoke 270/0、check 通过 |
+| SP-20261218-01 | 2026-12-18 | 2026-12-18 | 多仓 Release tag 一致性检查 | 12-18 复盘：UXR_INV_1.8.6 四仓 tag 移动，存在漂移风险 | 只读脚本比对同版本 tag 的 commit 与版本文件 | done | DEV-248 · a5e5577 · 四仓 local/remote 4/4、6 项测试、smoke 270/0 |
+| SP-20261218-02 | 2026-12-18 | 2026-12-18 | skill-evolution 提案台账 | 12-18 复盘：提案散落聊天、多次重复；12-16 也提过「提案台账」 | 台账存在，日报写「新增/沿用/状态变化」，无重复 ID | done | DEV-247 · a5e5577 · smoke 270/0、check 通过 |
 
 ## 变更记录
 
 - 2026-12-18：建立台账；SP-20261216-03、SP-20261218-02 接受，DEV-247 实施。
 - 2026-12-18：SP-20261218-01 接受（用户「1 也做了吧」）→ DEV-248 实施。
+- 2026-12-18：三项均 done：SP-20261216-03、SP-20261218-02 → DEV-247；SP-20261218-01 → DEV-248；commit a5e5577。
 - 2026-12-18：更早（12-07～12-14）的挂起项未入表；下一轮复盘按旧报告补录，不占新 ID。
