@@ -262,6 +262,7 @@ tag 是引用，不是快照；后续有新提交时允许把 tag 移到包含�
 
 - 本地 commit 与本地 tag 完成后即算发版完成
 - **归档发版任务**：把本次发版任务从 `tasks/dev/current/` 移到 `tasks/dev/done/`（发版任务的归档点在这里，Step 1 允许它留在 `current/`；`awf release-prep` 自动完成移动+状态 done+完成日期），再运行 `awf status` 刷新摘要
+- **记录技能事件**：`~/.agents/skills/agent-workflow-scaffold/bin/awf skill-event release --event complete --task-id DEV-xxx --note "..."`；发版过程有卡壳用 `--event friction` 说明原因
 - 以下动作**必须用户明确触发**，不得自动执行：
   - `git push` / `git push --tags`
   - 合并到主干或其他分支
@@ -275,6 +276,22 @@ git push origin vX.Y.Z
 ```
 
 报告至少包含：新版本号 / 变更文件 / 实际执行的校验命令与结果 / 未解决点。
+
+### 多仓同号 tag 一致性检查（强制）
+
+多仓同号发版（如 OpenXR 的 `UXR_INV_*`）打完本地 tag 后、以及用户 push 后，必须跑 `scripts/check-release-tags.sh`：
+
+```sh
+scripts/check-release-tags.sh <同一 tag> \
+  --repo <仓库1>=<发版报告里的提交> \
+  --repo <仓库2>=<发版报告里的提交> \
+  [--remote]
+```
+
+- 仓库列表与期望 commit **只从本次发版报告「提交与 tag」表取**，不要凭记忆；`--manifest` 每行 `<path>[=<expected-sha>]` 可替代多个 `--repo`。
+- 本地阶段先跑（不带 `--remote`）；用户 push 后再带 `--remote` 跑一次，脚本会比对 `git ls-remote origin refs/tags/<tag>` 的 peeled commit。
+- 任一个仓库缺 tag、tag 指向与报告不符、远端漂移，脚本非零退出；全过才打印 PASS。脚本只读，不移动 tag、不 push。
+- 结果写进发版报告：仓库 / 本地 tag 指向 / 报告期望 / 远端 / 结论。
 
 ---
 
@@ -315,7 +332,9 @@ git push origin vX.Y.Z
 - [ ] 发版提交只含版本号与 CHANGELOG（及迁移文档），注释 tag 打在发版提交或改动提交上（见 Step 5）
 - [ ] tag 未跨版本移动；已推送 tag 未在未获用户同意时移动
 - [ ] 未执行任何 push / 合并 / 发布动作；已给用户可复制的推送命令
+- [ ] 多仓同号发版已跑 `scripts/check-release-tags.sh`：本地全过，push 后 `--remote` 全过（结果写报告）
 - [ ] 发版任务已归档到 `tasks/dev/done/`，并跑过 `awf status`
+- [ ] 已记录 `awf skill-event release`（complete 或 friction）
 - [ ] 回滚方案已确认：保留 tag + revert 提交，不强推
 
 ## 自检清单

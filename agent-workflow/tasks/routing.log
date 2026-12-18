@@ -5,3 +5,5 @@
 2026-12-11 17:49 | mode=full | task_id=AGENTS-001 | skill=docs | reason=文档类任务：修正 kit 模板/规范中关于工作流入库与启用的误导表述，需走 docs 完整流程与复核 | outcome=recorded
 2026-12-13 15:41 | mode=light | task_id=DEBUG-007 | skill=dsh-upgrade-plugin | reason=DSH 0.3 升级兼容：改插件清单版本声明与一处已删除服务调用，已实测验证 | outcome=recorded
 2026-12-16 12:02 | mode=light | task_id=DEBUG-008 | skill=- | reason=用户报看板越用越卡；先证据后最小修复（共享 watcher / 广播合并 / 读缓存），附回归用例 | outcome=recorded
+2026-12-18 10:48 | mode=full | task_id=DEV-247 | skill=dev | reason=跨多个技能源与 smoke 测试，需完整 dev 生命周期 | outcome=开始实现
+2026-12-18 11:02 | mode=full | task_id=DEV-248 | skill=dev | reason=多仓 Release tag 检查：新增脚本/测试/技能规则，需验证、复核、归档 | outcome=recorded

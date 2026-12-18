@@ -223,7 +223,8 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 3. 清理对应 `../memory/cache/`
 4. 运行 `./agent-workflow/check_workflow.sh` 通过
 5. 运行 `~/.agents/skills/agent-workflow-scaffold/bin/awf status` 刷新摘要
-6. 提交一次本地 git commit（**禁止 push**）
+6. 记录技能事件：`~/.agents/skills/agent-workflow-scaffold/bin/awf skill-event dev --event complete --task-id DEV-xxx --note "..."`；过程卡壳用 `--event friction` 说明原因
+7. 提交一次本地 git commit（**禁止 push**）
 
 ---
 
@@ -243,7 +244,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
 - [ ] 写「已完成/已归档」前过落地证据门：逐目标核对磁盘/仓库实况，不达标写「待确认」或置 blocked
-- [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 本地 commit（禁 push）
+- [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 记录 skill-event（complete/friction）→ 本地 commit（禁 push）
 
 ## 禁止事项
 

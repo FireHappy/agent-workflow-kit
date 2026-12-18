@@ -3963,5 +3963,44 @@ rm -f "$LOG_PROJ/agent-workflow/tasks/dev/todo/DEV-320.md"
 rm -f "$LOG_TASK" "$DONE_TASK"
 ( cd "$LOG_PROJ" && "$SKILLS_BIN" status >/dev/null )
 
+# 32. DEV-247：技能复盘提案台账 + dev/docs/release 收尾 skill-event
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_file "$KIT_DIR/agent-workflow/memory/skill-proposals.md" "DEV-247 提案台账存在"
+  assert_grep 'SP-20261216-03' "$KIT_DIR/agent-workflow/memory/skill-proposals.md" "DEV-247 台账含 skill-usage 提案 ID"
+  assert_grep 'SP-20261218-02' "$KIT_DIR/agent-workflow/memory/skill-proposals.md" "DEV-247 台账含提案台账 ID"
+fi
+assert_grep 'skill-proposals.md' "$SKILLS_DIR/skill-evolution/SKILL.md" "DEV-247 skill-evolution 引用提案台账"
+for skill in dev docs release; do
+  if grep -q "awf skill-event $skill --event complete" "$SKILLS_DIR/$skill/SKILL.md" \
+     && grep -q -- '--event friction' "$SKILLS_DIR/$skill/SKILL.md"; then
+    ok "DEV-247 $skill 收尾含 skill-event complete/friction"
+  else
+    bad "DEV-247 $skill 收尾缺 skill-event complete/friction"
+  fi
+done
+
+# 33. DEV-248：多仓 Release tag 一致性检查脚本 + release 技能接入
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_file "$KIT_DIR/dsh-awf-dashboard/skills/release/scripts/check-release-tags.sh" \
+    "DEV-248 多仓 tag 检查脚本存在"
+  if [ -x "$KIT_DIR/dsh-awf-dashboard/skills/release/scripts/check-release-tags.sh" ]; then
+    ok "DEV-248 多仓 tag 检查脚本可执行"
+  else
+    bad "DEV-248 多仓 tag 检查脚本不可执行"
+  fi
+  assert_file "$KIT_DIR/test/test_release_tags.sh" "DEV-248 tag 检查测试存在"
+fi
+assert_grep 'check-release-tags.sh' "$SKILLS_DIR/release/SKILL.md" \
+  "DEV-248 release 技能引用 check-release-tags.sh"
+assert_grep 'ls-remote' "$SKILLS_DIR/release/SKILL.md" \
+  "DEV-248 release 技能要求 push 后远端核对"
+if [ -f "$KIT_DIR/test/test_release_tags.sh" ]; then
+  if out="$(bash "$KIT_DIR/test/test_release_tags.sh" 2>&1)"; then
+    ok "DEV-248 多仓 tag 检查测试通过（$(printf '%s\n' "$out" | tail -1)）"
+  else
+    bad "DEV-248 多仓 tag 检查测试失败：$(printf '%s\n' "$out" | tail -3)"
+  fi
+fi
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

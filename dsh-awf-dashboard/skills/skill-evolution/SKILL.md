@@ -47,6 +47,8 @@ metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retire
 
 ### Step 2：建问题表
 
+先读 `../memory/skill-proposals.md`：未决/已接受/已拒绝的提案带进本期，**同一主题沿用原 ID**；无新证据不得换个说法重提。新提案用 `SP-YYYYMMDD-NN`，每天最多 3 个。
+
 | 问题 | 证据（文件:行/日期） | 频次/持续 | 分类 | 现有兜底 | 缺口 |
 |---|---|---|---|---|---|
 
@@ -60,6 +62,13 @@ metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retire
 | `<skill>` | active / experimental / deprecated / retired | `skill-usage.log` | `skill-usage.log` | `skill-usage.log` | 事件 note | 任务与报告证据 | frontmatter |
 
 指标来源优先使用 `agent-workflow/tasks/skill-usage.log`，再用任务日志、验证记录和报告补充。数据不足时写「待观察」，不写成淘汰结论。
+
+### Step 2.5：更新提案台账（强制）
+
+- 台账文件：`../memory/skill-proposals.md`；状态与字段以文件头为准。
+- 新提案取 `SP-YYYYMMDD-NN`；同主题只沿用旧 ID，并在「最近复提」列更新日期。
+- 用户说「做/试」→ `accepted`，建任务并把任务号写进决议列；做完并验证 → `done`，补验证与 commit；说「不做」→ `rejected`；无回应 → `pending`。
+- 报告必须有「台账更新」一行：新增哪些 ID、沿用了哪些 ID、哪些状态变化；未决项不得从报告里消失。
 
 ### Step 3：定改进落点（三选一）
 
@@ -77,7 +86,7 @@ metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retire
 - 真跑技能里引用的命令（至少 `--help` / `--dry-run`），把输出摘要留档
 - 跑 `./agent-workflow/check_workflow.sh` 与 `awf status`
 - 报告里写「改前证据 → 改后验证」，不能只写「已改」
-- 记录技能事件：`awf skill-event <skill> --event trigger|complete|skip|friction|failure --note "..." [--task-id ID]`。
+- 记录技能事件：`awf skill-event <skill> --event trigger|complete|skip|friction|failure --note "..." [--task-id ID]`；收尾用 `complete`，卡壳用 `friction`。
 
 ### Step 5：报告模板
 
@@ -87,13 +96,15 @@ metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retire
 2. **问题排序表**（Step 2，带证据）
 3. **改动清单**（文件:行 + 改了什么 + 为什么）
 4. **验证证据**（命令 + 输出摘要 + PASS/FAIL）
-5. **未解决 / 待观察**（含原因与下一步；必须诚实留一条）
-6. **明日候选**（最多 3 条，按优先级）
+5. **提案台账更新**（新增/沿用 ID + 状态变化）
+6. **未解决 / 待观察**（含原因与下一步；必须诚实留一条）
+7. **明日候选**（最多 3 条，按优先级）
 
 ### Step 6：收尾
 
 - 报告归档到项目报告目录
 - 可复用结论 → `memory/history/<主题>_<YYYY-MM-DD>.md`
+- 更新 `memory/skill-proposals.md`：当日提案、用户接受项的状态；accepted 链接任务，done 填验证与 commit
 - 账本归档 → `awf status` → `check_workflow.sh` → 本地 commit（禁止 push）
 - 有跨会话价值时做记忆库 digest
 
@@ -103,6 +114,7 @@ metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retire
 - 没有验证的改动不写「已解决」。
 - 同一问题连续 2 轮改进仍复发 → 停止加规则，改为「搭可重复测试」或标 `blocked`。
 - 报告必须有一条「本次没解决 / 没验证」的诚实条目。
+- 同一提案无新证据不得重复提出；未决提案必须沿用台账 ID，不得换名重提。
 - 不为了凑数新建技能；旧技能能加一条硬闸解决，就不新建。
 - 没有使用事件或任务结果时，技能只能标记为 `experimental` 或「待观察」，不能直接标记 `deprecated` 或 `retired`。
 - `deprecated` 技能必须填写 `successor` 或明确记录无替代方案，`retired` 技能必须完成引用清理和迁移验证。
@@ -115,6 +127,7 @@ metrics: event_coverage, adherence_rate, friction_rate, improvement_rate, retire
 - [ ] 技能引用的命令真跑过，失败也如实记录
 - [ ] `check_workflow.sh` 通过、`awf status` 已刷新
 - [ ] 报告含未解决项与明日候选
+- [ ] 已读/写 `memory/skill-proposals.md`，报告列出新增/沿用 ID 与状态变化
 - [ ] 技能评估包含触发、遵循、摩擦、结果和下一次复审时间
 - [ ] 生命周期变化同步 frontmatter、迁移说明、测试和引用
 
