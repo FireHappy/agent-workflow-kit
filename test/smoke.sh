@@ -4002,5 +4002,24 @@ if [ -f "$KIT_DIR/test/test_release_tags.sh" ]; then
   fi
 fi
 
+# 34. DEV-249：OpenCode Desktop GUI 看板插件
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_file "$KIT_DIR/opencode-awf-dashboard/gui/plugin.toml" "DEV-249 OpenCode 插件 manifest 存在"
+  assert_file "$KIT_DIR/opencode-awf-dashboard/gui/init.js" "DEV-249 OpenCode 插件入口存在"
+  assert_file "$KIT_DIR/opencode-awf-dashboard/gui/ledger.js" "DEV-249 OpenCode 账本解析器存在"
+  assert_file "$KIT_DIR/opencode-awf-dashboard/test/plugin.test.js" "DEV-249 OpenCode 插件测试存在"
+  assert_grep 'id = "awf-dashboard"' "$KIT_DIR/opencode-awf-dashboard/gui/plugin.toml" "DEV-249 插件 id 正确"
+  assert_grep 'contract = "1.22"' "$KIT_DIR/opencode-awf-dashboard/gui/plugin.toml" "DEV-249 插件 contract 1.22"
+  if command -v node >/dev/null 2>&1; then
+    if out="$(cd "$KIT_DIR/opencode-awf-dashboard" && node --test test/*.test.js 2>&1)"; then
+      ok "DEV-249 OpenCode 插件测试通过（$(printf '%s\n' "$out" | grep -E '^ℹ pass ' | tail -1)）"
+    else
+      bad "DEV-249 OpenCode 插件测试失败：$(printf '%s\n' "$out" | tail -3)"
+    fi
+  else
+    ok "DEV-249 未检测到 node，跳过 OpenCode 插件测试"
+  fi
+fi
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

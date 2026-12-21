@@ -16,6 +16,8 @@ agent-workflow-kit/
 ├── prompt.md                # 无 shell 环境的提示词版
 ├── dsh-awf-dashboard/       # DSH 插件（看板）+ **技能唯一源**
 │   └── skills/              # 框架技能 agent-workflow-scaffold（SKILL.md / bin/awf / templates/ / test/）+ 8 个流程技能（同级平铺）
+├── codex-awf-dashboard/     # Codex MCP App 插件（看板 + 工具）
+├── opencode-awf-dashboard/  # OpenCode Desktop GUI 插件（只读工作流看板，contract 1.22）
 ├── test/                    # 冒烟 / 升级回归 / 全局索引并发测试
 ├── docs/design.md           # 设计取舍（含激活式 Router 协议）
 ├── install.sh               # 单源软链安装到 ~/.agents/skills/（唯一技能入口）

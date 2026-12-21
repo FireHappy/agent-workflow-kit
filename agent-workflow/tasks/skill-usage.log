@@ -1,3 +1,4 @@
 2026-12-06 15:07 | skill=dev | event=trigger | task_id=DEV-246 | note=统一入口与生命周期治理开发任务开始
 2026-12-06 15:07 | skill=skill-evolution | event=trigger | task_id=DEV-246 | note=技能生命周期治理纳入本次改造
 2026-12-18 10:50 | skill=skill-evolution | event=complete | task_id=DEV-247 | note=提案台账落地并验证
+2026-12-21 18:23 | skill=dev | event=complete | task_id=DEV-249 | note=OpenCode Desktop 工作流看板插件 opencode-awf-dashboard 实现、复核并归档

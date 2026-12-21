@@ -1,0 +1,8 @@
+id = "awf-dashboard"
+name = "Agent Workflow"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "Read-only dashboard for agent-workflow ledgers: current tasks, todo items, recent completions, and status freshness."
+authors = ["agent-workflow-kit"]
+license = "MIT"

@@ -1,0 +1,25 @@
+{
+  "name": "opencode-awf-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenCode Desktop GUI plugin: read-only agent-workflow ledger dashboard (current tasks, todo, recent completions, freshness).",
+  "license": "MIT",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "agent-workflow",
+    "awf",
+    "dashboard",
+    "ledger"
+  ],
+  "exports": {
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "gui",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
