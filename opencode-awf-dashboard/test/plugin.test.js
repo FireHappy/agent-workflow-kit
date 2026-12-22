@@ -4,6 +4,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const Module = require('node:module')
 const path = require('node:path')
+const fs = require('node:fs')
 
 const GUI_DIR = path.join(__dirname, '..', 'gui')
 
@@ -377,6 +378,8 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
   assert.ok(text.includes('账本新鲜'))
   assert.equal(text.includes('骨架 v1.6.0'), false, '项目卡不显示骨架版本徽章')
   assert.equal(text.includes('骨架'), false)
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version
+  assert.ok(text.includes(`v${pkgVersion}`), '项目卡显示插件版本（与 package.json / plugin.toml 一致）')
   assert.ok(text.includes('当前任务'))
   assert.ok(text.includes('OpenCode 版工作流看板插件'))
   assert.ok(text.includes('DEV-249'))

@@ -8,6 +8,7 @@
 const ui = require('@opencode/ui')
 const { TASK_TYPES, blockTitle } = require('./ledger.js')
 
+const PLUGIN_VERSION = '0.1.4'
 const TYPE_LABEL = { dev: '开发', debug: '调试', docs: '文档' }
 const PRIO_VARIANT = { P0: 'danger', P1: 'warning', P2: 'neutral', P3: 'subtle' }
 
@@ -55,6 +56,7 @@ function projectCard(data, refreshControl) {
   const project = data.project || {}
   const fresh = data.status && data.status.fresh
   const chips = []
+  chips.push(ui.badge({ text: `● v${PLUGIN_VERSION}`, variant: 'success', mono: true }))
   chips.push(ui.badge({ text: fresh ? '账本新鲜' : '账本需刷新', variant: fresh ? 'success' : 'warning' }))
   const updated = data.status && data.status.updatedMs
     ? `status.md 更新于 ${formatDateTime(data.status.updatedMs)}`
