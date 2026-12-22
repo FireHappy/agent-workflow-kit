@@ -350,6 +350,37 @@ test('DEV-246 AwfIcon：宿主提供 IconChecklistOutlineRegular 时用它', () 
   assert.equal(icon.props.size, 14, '尺寸透传给宿主组件')
 })
 
+// ---- 滚动条对齐：当前任务 / 待办两个滚动框水平几何必须完全一致 ----
+test('滚动条对齐：当前任务与待办滚动容器同宽同盒模型同 gutter', () => {
+  const mod = loadClient()
+  const ledger = {
+    project: { name: 'demo', path: '/tmp/demo' },
+    current: Array.from({ length: 6 }, (_, i) => ({
+      id: `DEV-${i + 1}`, type: 'dev', status: 'active', prio: 'P1',
+      title: `任务${i + 1}`, owner: 'lead', updated: '12-01',
+    })),
+    todo: [{
+      type: 'dev',
+      rows: Array.from({ length: 6 }, (_, i) => ({ id: `DEV-1${i}`, prio: 'P2', desc: `待办${i}` })),
+    }],
+    recent: [{ id: 'DEV-0', type: 'dev', date: '12-01', desc: '已完成' }],
+  }
+  const items = mod.renderLedgerBody(ledger, { onOpenSource: () => {}, onOpenArchive: () => {} })
+  const scrolls = findNodes(items, (n) => {
+    const s = n && n.props && n.props.style
+    return s && s.overflowY === 'auto' && (s.maxHeight === 320 || s.maxHeight === 280)
+  })
+  assert.equal(scrolls.length, 2, '当前任务与待办两个列表滚动容器存在')
+  const [a, b] = scrolls.map((n) => n.props.style)
+  assert.equal(a.width, '100%')
+  assert.equal(b.width, '100%')
+  assert.equal(a.boxSizing, 'border-box')
+  assert.equal(b.boxSizing, 'border-box')
+  assert.equal(a.paddingRight, b.paddingRight, '右侧内边距一致，滚动条才能竖向对齐')
+  assert.equal(a.scrollbarGutter, 'stable')
+  assert.equal(b.scrollbarGutter, 'stable')
+})
+
 // ---- SECTION-ICON：当前任务/待办/最近完成 三个分区各有独立图标与语义色 ----
 test('SECTION-ICON 分区标题：当前任务/待办/最近完成 图标各不相同', () => {
   const mod = loadClient()

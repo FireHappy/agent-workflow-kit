@@ -218,13 +218,13 @@ function mainScroll(view, props, data, state, actions, error) {
     }),
   })
 
+  // 主滚动容器：沿用 OpenCode 内置面板模式（h:'full' 根 + grow:1/minH:0/scrollY）
   return ui.col({
+    key: 'awf-main-scroll',
     w: 'full',
     grow: 1,
     minH: 0,
-    shrink: true,
     scrollY: true,
-    clip: true,
     px: 14,
     py: 12,
     gap: 14,
@@ -234,18 +234,34 @@ function mainScroll(view, props, data, state, actions, error) {
 
     ui.col({ w: 'full', gap: 6 }, [
       sectionHeader('checklist', '当前任务', current.length, 'accent'),
-      ...(current.length
-        ? current.map((task) => currentCard(view, task, actions))
-        : [emptyText('当前没有进行中的任务')]),
+      current.length
+        ? ui.col({
+          // 对齐 DSH 看板效果：当前任务列表限高 320，区域内独立滚动并显示滚动条
+          key: 'awf-current-list',
+          w: 'full',
+          maxH: 320,
+          scrollY: true,
+          pr: 6,
+          gap: 6,
+        }, current.map((task) => currentCard(view, task, actions)))
+        : emptyText('当前没有进行中的任务'),
     ]),
 
     ui.col({ w: 'full', gap: 6 }, [
       sectionHeader('bullet-list', '待办', totalTodo, 'status-warning'),
       ui.col({ w: 'full', gap: 4 }, [
         tabs,
-        ...(todoRows.length
-          ? todoRows.map((row) => todoRow(view, row, actions))
-          : [emptyText('该类型暂无未开始任务')]),
+        todoRows.length
+          ? ui.col({
+            // 对齐 DSH 看板效果：待办行区域限高 280，区域内独立滚动并显示滚动条
+            key: 'awf-todo-list',
+            w: 'full',
+            maxH: 280,
+            scrollY: true,
+            pr: 6,
+            gap: 4,
+          }, todoRows.map((row) => todoRow(view, row, actions)))
+          : emptyText('该类型暂无未开始任务'),
       ]),
     ]),
 
@@ -321,12 +337,11 @@ function detailView(view, props, detail, actions) {
     ])
   } else {
     body = ui.col({
+      key: 'awf-detail-scroll',
       w: 'full',
       grow: 1,
       minH: 0,
-      shrink: true,
       scrollY: true,
-      clip: true,
       px: 14,
       py: 10,
       gap: 8,
@@ -343,7 +358,7 @@ function detailView(view, props, detail, actions) {
     ])
   }
 
-  return ui.col({ w: 'full', h: 'full', minH: 0, clip: true, fill: 'bg-base' }, [
+  return ui.col({ w: 'full', h: 'full', fill: 'bg-base' }, [
     header,
     ui.divider({}),
     titleBlock,
@@ -416,7 +431,7 @@ function buildPanelTree(view, props, state, actions) {
     ? [body]
     : [header, ui.divider({}), body]
 
-  return ui.col({ w: 'full', h: 'full', minH: 0, clip: true, fill: 'bg-base' }, rootChildren)
+  return ui.col({ w: 'full', h: 'full', fill: 'bg-base' }, rootChildren)
 }
 
 module.exports = {

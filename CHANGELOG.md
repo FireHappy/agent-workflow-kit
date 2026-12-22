@@ -1,3 +1,8 @@
+## [1.9.12] - 2026-12-22
+
+### Fixed
+- **当前任务与待办滚动条竖向未对齐**：当前任务滚动框原为 `width:100% + paddingRight:4`（content-box 下宽度多出 4px，右缘外扩），待办滚动框为 auto 宽度，导致两条竖向滚动条 x 坐标错位。两个列表统一走 `listScrollBox`（`width:100%` + `boxSizing:border-box` + 相同 `paddingRight:6` + `scrollbarGutter:stable`），滚动条严格对齐；新增回归用例 1 个，单测 70/70。
+
 ## [1.9.11] - 2026-12-16
 
 ### Fixed

@@ -2933,6 +2933,12 @@ window.__ModuleLoader__.load({
           copyBtn)))
 
       // ---- 当前任务（DEV-024：宽面板两列网格，窄面板 auto-fit 自动回退单列）
+      // 列表滚动框统一几何：width:100% + border-box + 同 paddingRight + stable gutter，
+      // 确保「当前任务」与下方「待办」两条竖向滚动条 x 坐标对齐（避免 width:100% 叠加 padding 溢出）。
+      const listScrollBox = {
+        width: '100%', boxSizing: 'border-box',
+        paddingRight: 6, scrollbarGutter: 'stable',
+      }
       items.push(h(SectionTitle, { key: 'cur-h', label: '当前任务', count: ledger.current.length, section: 'current' }))
       if (ledger.current.length > 0) {
         const taskCards = []
@@ -2945,14 +2951,13 @@ window.__ModuleLoader__.load({
         items.push(h('div', {
           key: 'cur-grid',
           className: 'awf-tasks',
-          style: {
+          style: Object.assign({}, listScrollBox, {
             // 任务卡恢复单列：步骤条、验收进度和操作区内容高度不同，双列会造成行内卡片错位。
             display: 'flex', flexDirection: 'column',
-            gap: 10, width: '100%',
+            gap: 10,
             // DEV-043：长列表滚动容器——任务多时不撑高面板，区域内滚动
             maxHeight: 320, overflowY: 'auto',
-            paddingRight: 4,
-          },
+          }),
         }, taskCards))
       } else {
         items.push(h('div', {
@@ -2989,10 +2994,10 @@ window.__ModuleLoader__.load({
       if (typeRows.length > 0) {
         cardChildren.push(h('div', {
           key: 'rows',
-          style: {
+          style: Object.assign({}, listScrollBox, {
             // DEV-043：待办长列表滚动容器（同当前任务）
-            maxHeight: 280, overflowY: 'auto', paddingRight: 4,
-          },
+            maxHeight: 280, overflowY: 'auto',
+          }),
         },
           typeRows.map((r) => {
             const key = r.type + ':' + r.id

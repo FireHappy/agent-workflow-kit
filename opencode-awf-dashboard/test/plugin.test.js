@@ -383,14 +383,27 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
   assert.ok(text.includes('已完成任务'))
   assert.ok(text.includes('2026-12-18'))
 
-  // 主列表滚动容器必须有高度约束（minH:0/shrink/clip），否则长任务列表会被裁剪而没有滚动条
+  // 对齐 DSH 效果：主面板一个滚动容器 + 当前任务/待办两个分区各自限高独立滚动
   const scrollContainers = findAll(tree, (node) => node.tag === 'col' && node.props && node.props.scrollY === true)
-  assert.ok(scrollContainers.length >= 1)
-  for (const container of scrollContainers) {
-    assert.equal(container.props.minH, 0)
-    assert.equal(container.props.shrink, true)
-    assert.equal(container.props.clip, true)
+  assert.ok(scrollContainers.length >= 3, '主容器 + 当前任务列表 + 待办列表都应可滚动')
+  const mainScroll = findAll(tree, (node) => node.props && node.props.key === 'awf-main-scroll')[0]
+  assert.ok(mainScroll)
+  assert.equal(mainScroll.props.grow, 1)
+  assert.equal(mainScroll.props.minH, 0)
+  assert.equal(mainScroll.props.scrollY, true)
+
+  const currentScroll = findAll(tree, (node) => node.props && node.props.key === 'awf-current-list')[0]
+  const todoScroll = findAll(tree, (node) => node.props && node.props.key === 'awf-todo-list')[0]
+  assert.ok(currentScroll && todoScroll, '当前任务 / 待办列表均有独立滚动区域')
+  for (const container of [currentScroll, todoScroll]) {
+    // 与 OpenCode 内置 maxH+scrollY 区域同写法（不设 shrink，避免面板变矮时被压扁而不是外层滚动）
+    assert.equal(container.props.w, 'full')
+    assert.equal(container.props.shrink, undefined)
+    assert.equal(container.props.scrollY, true)
+    assert.equal(container.props.pr, 6, '两个列表同右内边距，滚动条竖向对齐')
   }
+  assert.equal(currentScroll.props.maxH, 320)
+  assert.equal(todoScroll.props.maxH, 280)
 
   const tabs = findAll(tree, (node) => node.tag === 'tabs')
   assert.equal(tabs.length, 1)
@@ -422,8 +435,9 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
   assert.ok(markdown[0].props.source.includes('### 验收标准'))
   const detailScroll = findAll(tree, (node) => node.tag === 'col' && node.props && node.props.scrollY === true)
   assert.ok(detailScroll.length >= 1)
+  assert.equal(detailScroll[0].props.key, 'awf-detail-scroll')
   assert.equal(detailScroll[0].props.minH, 0)
-  assert.equal(detailScroll[0].props.shrink, true)
+  assert.equal(detailScroll[0].props.grow, 1)
 
   const openFileBtn = findAll(tree, (node) => node.tag === 'button' && node.props.text === '打开源文件')[0]
   assert.ok(openFileBtn)
