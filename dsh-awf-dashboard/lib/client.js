@@ -1287,8 +1287,6 @@ window.__ModuleLoader__.load({
      * 待办类型三态切换器（dev/debug/docs）。todo.md 是表格行格式、无 checkbox，
      * 不再渲染进度条；各类型按 toggle 展示自己的未开始任务行。
      * DEV-024：24px 控件高度，选中态用 hoverAccent 底 + accent 描边（对齐宿主 kit chipActive）。
-     * 2026-12-22：按老板截图参考（左侧宿主风格）调淡——选中态改用 C.hover(0.08 白) 底，
-     * 去掉 accent 描边；数量徽章选中底由 accent 22% 降到 16%，字重回 600。仍是「淡底 + 亮字」可辨识。
      * DEV-100：counts = {dev,debug,docs} 各类型未开始任务数（取自 ledger.todoRows 过滤计数），
      * 每个 tab 按钮右侧挂数量徽章（选中态 accent 底、未选中中性底；0 也显示，区块常驻）。
      */
@@ -1309,11 +1307,10 @@ window.__ModuleLoader__.load({
           style: {
             fontSize: F(11), padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
             display: 'inline-flex', alignItems: 'center', gap: 5,
-            border: '1px solid transparent',
-            // 选中底对齐宿主左侧的淡选中（--dsw-alias-interactive-bg-hover，暗色 0.08 白）
-            background: value === v ? C.hover : 'transparent',
+            border: '1px solid ' + (value === v ? 'color-mix(in srgb, ' + C.accent + ' 45%, transparent)' : 'transparent'),
+            background: value === v ? C.hoverAccent : 'transparent',
             color: value === v ? C.text : C.sub,
-            fontWeight: value === v ? 600 : 500,
+            fontWeight: value === v ? 700 : 500,
           },
         },
           label,
@@ -1325,7 +1322,7 @@ window.__ModuleLoader__.load({
                   fontSize: F(10), lineHeight: '15px', fontWeight: 700, minWidth: 16,
                   textAlign: 'center', borderRadius: 999, padding: '0 4px',
                   background: value === v
-                    ? 'color-mix(in srgb, ' + C.accent + ' 16%, transparent)'
+                    ? 'color-mix(in srgb, ' + C.accent + ' 22%, transparent)'
                     : C.raised,
                   color: value === v ? C.accent : C.sub,
                 },
@@ -3370,7 +3367,9 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const activeBg = 'rgba(255,255,255,0.30)'
+      // 选中态调淡（老板 2026-12-22 截图：参考左侧 Logcat 按钮）：0.30→0.10 白。
+      // 0.10 白 × opacity 0.82 在 21,21,22 底上 ≈ 39,39,40，与宿主 hover 淡灰同观感。
+      const activeBg = 'rgba(255,255,255,0.10)'
       return h('button', {
         type: 'button',
         title: '打开/关闭 Agent Workflow 工作流看板',
@@ -3380,7 +3379,7 @@ window.__ModuleLoader__.load({
         onMouseEnter: (ev) => {
           try {
             const el = ev && ev.currentTarget
-            if (el) el.style.background = active ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.10)'
+            if (el) el.style.background = active ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.10)'
           } catch { /* 忽略 */ }
         },
         onMouseLeave: (ev) => {

@@ -126,6 +126,7 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 - **1.9.14**：当前任务/待办长列表隐藏滚动条外观（保留 `overflowY:auto` 滚动能力），item 恢复整宽并与分区标题对齐。
 - **1.9.15**：待办类型切换器选中态调淡——选中底改用 `C.hover`（宿主 `interactive-bg-hover`，暗色 0.08 白），去掉 accent 描边，数量徽章 22%→16%、字重 700→600。
+- **1.9.16**：会话头「工作流」按钮选中态调淡（`rgba(255,255,255,0.30)`→`0.10`，hover 0.34→0.16），对齐左侧 Logcat 按钮；回退 1.9.15 对 `TypeToggle` 的改动。
 - **1.9.13**：去掉滚动框的固定 `paddingRight:6` 与 `scrollbar-gutter:stable`——没有滚动条时当前任务/待办 item 保持整宽不再被缩窄；滚动条出现时由滚动条自身占宽，两列表同宽对齐。
 - **1.9.12**：对齐「当前任务」与「待办」两条竖向滚动条——两个滚动容器统一 `width:100%` + `border-box` + 相同 `paddingRight` + `scrollbar-gutter: stable`，消除当前任务框因 `width:100%` 叠加 padding 向右溢出造成的滚动条错位；新增滚动条对齐回归用例，单测 70/70。
 - **1.9.10（DEBUG-008）**：修「越用越卡」。① 会话头「工作流」按钮高亮检测从「每实例一套 body MutationObserver + 500ms interval（各自一次性布局读取）」改为模块级共享 watcher（1 套，订阅者归零即停）；② 服务端 `fs.watch` 广播由逐文件改为 250ms 合并（一次 `awf status` 从 317 条事件 → 1 条），写入/变更同时失效读缓存；③ `/awf/ledger` 增加 1s TTL 读缓存（≤64 项，`?freshness=1` 绕过）；④ 客户端 SSE 驱动的刷新再合并 200ms。新增回归用例 2 个，单测 68/68。
