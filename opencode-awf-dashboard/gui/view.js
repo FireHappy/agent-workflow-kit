@@ -236,12 +236,11 @@ function mainScroll(view, props, data, state, actions, error) {
       sectionHeader('checklist', '当前任务', current.length, 'accent'),
       current.length
         ? ui.col({
-          // 对齐 DSH 看板效果：当前任务列表限高 320，区域内独立滚动并显示滚动条
+          // 对齐 DSH 看板效果：当前任务列表限高 320，区域内独立滚动并显示滚动条；不加右内边距，避免没有滚动条时 item 变窄
           key: 'awf-current-list',
           w: 'full',
           maxH: 320,
           scrollY: true,
-          pr: 6,
           gap: 6,
         }, current.map((task) => currentCard(view, task, actions)))
         : emptyText('当前没有进行中的任务'),
@@ -253,12 +252,11 @@ function mainScroll(view, props, data, state, actions, error) {
         tabs,
         todoRows.length
           ? ui.col({
-            // 对齐 DSH 看板效果：待办行区域限高 280，区域内独立滚动并显示滚动条
+            // 对齐 DSH 看板效果：待办行区域限高 280，区域内独立滚动并显示滚动条；不加右内边距，避免没有滚动条时 item 变窄
             key: 'awf-todo-list',
             w: 'full',
             maxH: 280,
             scrollY: true,
-            pr: 6,
             gap: 4,
           }, todoRows.map((row) => todoRow(view, row, actions)))
           : emptyText('该类型暂无未开始任务'),

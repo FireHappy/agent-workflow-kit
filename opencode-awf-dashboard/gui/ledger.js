@@ -476,7 +476,7 @@ function buildLedgerFromSnapshot(snapshot, options) {
     current,
     todo,
     todoRows,
-    recent: recent.slice(0, 8),
+    recent: recent.slice(0, 5),
   }
 }
 

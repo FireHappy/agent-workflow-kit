@@ -351,7 +351,7 @@ test('DEV-246 AwfIcon：宿主提供 IconChecklistOutlineRegular 时用它', () 
 })
 
 // ---- 滚动条对齐：当前任务 / 待办两个滚动框水平几何必须完全一致 ----
-test('滚动条对齐：当前任务与待办滚动容器同宽同盒模型同 gutter', () => {
+test('滚动条对齐：当前任务与待办滚动容器同宽同盒模型，且无滚动条时不额外缩窄', () => {
   const mod = loadClient()
   const ledger = {
     project: { name: 'demo', path: '/tmp/demo' },
@@ -376,9 +376,10 @@ test('滚动条对齐：当前任务与待办滚动容器同宽同盒模型同 g
   assert.equal(b.width, '100%')
   assert.equal(a.boxSizing, 'border-box')
   assert.equal(b.boxSizing, 'border-box')
-  assert.equal(a.paddingRight, b.paddingRight, '右侧内边距一致，滚动条才能竖向对齐')
-  assert.equal(a.scrollbarGutter, 'stable')
-  assert.equal(b.scrollbarGutter, 'stable')
+  assert.equal(a.paddingRight, b.paddingRight, '两侧内边距一致，滚动条才能竖向对齐')
+  assert.equal(a.paddingRight, undefined, '不额外加右内边距：没有滚动条时 item 保持整宽')
+  assert.equal(a.scrollbarGutter, b.scrollbarGutter, '两侧 gutter 策略一致')
+  assert.equal(a.scrollbarGutter, undefined, '不预留 gutter：没有滚动条时不占宽')
 })
 
 // ---- SECTION-ICON：当前任务/待办/最近完成 三个分区各有独立图标与语义色 ----

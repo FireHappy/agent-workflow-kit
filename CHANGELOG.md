@@ -1,4 +1,13 @@
+## [1.9.13] - 2026-12-22
+
+### Changed
+- **opencode-awf-dashboard 0.1.2**：最近完成最多显示 5 条（与 DSH 看板一致，原为 8 条）；当前任务/待办滚动区域去掉固定右内边距，没有滚动条时 item 保持整宽。
+
+### Fixed
+- **没有滚动条时当前任务/待办 item 仍被缩窄**：1.9.12 给两个滚动框加了固定 `paddingRight:6` + `scrollbar-gutter:stable`，即使内容未溢出也永久占位。现改为只保留 `width:100%` + `boxSizing:border-box`，未出现滚动条时 item 保持整宽；出现滚动条时由滚动条自身占宽，两个列表仍同宽对齐。
+
 ## [1.9.12] - 2026-12-22
+
 
 ### Fixed
 - **当前任务与待办滚动条竖向未对齐**：当前任务滚动框原为 `width:100% + paddingRight:4`（content-box 下宽度多出 4px，右缘外扩），待办滚动框为 auto 宽度，导致两条竖向滚动条 x 坐标错位。两个列表统一走 `listScrollBox`（`width:100%` + `boxSizing:border-box` + 相同 `paddingRight:6` + `scrollbarGutter:stable`），滚动条严格对齐；新增回归用例 1 个，单测 70/70。

@@ -307,7 +307,7 @@ test('buildLedgerFromSnapshot marks stale status and handles legacy ledgers', ()
   assert.equal(out.recent[0].layout, 'legacy')
 })
 
-test('recent is globally sorted and capped at 8 across types', () => {
+test('recent is globally sorted and capped at 5 across types', () => {
   const doneFiles = []
   for (let i = 1; i <= 10; i++) {
     doneFiles.push({
@@ -328,7 +328,7 @@ test('recent is globally sorted and capped at 8 across types', () => {
     },
   }
   const out = buildLedgerFromSnapshot(snapshot, { today: '2026-12-21' })
-  assert.equal(out.recent.length, 8)
+  assert.equal(out.recent.length, 5)
   for (let i = 1; i < out.recent.length; i++) {
     const a = out.recent[i - 1]
     const b = out.recent[i]

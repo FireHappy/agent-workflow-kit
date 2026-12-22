@@ -2933,11 +2933,10 @@ window.__ModuleLoader__.load({
           copyBtn)))
 
       // ---- 当前任务（DEV-024：宽面板两列网格，窄面板 auto-fit 自动回退单列）
-      // 列表滚动框统一几何：width:100% + border-box + 同 paddingRight + stable gutter，
-      // 确保「当前任务」与下方「待办」两条竖向滚动条 x 坐标对齐（避免 width:100% 叠加 padding 溢出）。
+      // 列表滚动框统一几何：width:100% + border-box，不额外加右内边距也不预留 gutter，
+      // 没有滚动条时 item 保持整宽；出现滚动条时两个列表同宽，滚动条自然竖向对齐。
       const listScrollBox = {
         width: '100%', boxSizing: 'border-box',
-        paddingRight: 6, scrollbarGutter: 'stable',
       }
       items.push(h(SectionTitle, { key: 'cur-h', label: '当前任务', count: ledger.current.length, section: 'current' }))
       if (ledger.current.length > 0) {

@@ -400,7 +400,8 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
     assert.equal(container.props.w, 'full')
     assert.equal(container.props.shrink, undefined)
     assert.equal(container.props.scrollY, true)
-    assert.equal(container.props.pr, 6, '两个列表同右内边距，滚动条竖向对齐')
+    assert.equal(container.props.pr, undefined, '不预留右内边距：没有滚动条时 item 保持整宽')
+    assert.equal(container.props.pl, undefined)
   }
   assert.equal(currentScroll.props.maxH, 320)
   assert.equal(todoScroll.props.maxH, 280)
