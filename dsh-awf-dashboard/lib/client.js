@@ -301,6 +301,9 @@ window.__ModuleLoader__.load({
     // 统一基础样式类（DEV-024 收敛零散 inline style 的根源）：
     // 所有组件只挂类名 + 少量主题变量，尺寸/圆角/间距走同一体系，杜绝「裁切/大小不一致」。
     const AWF_UI_CSS =
+      // 隐藏列表滚动条外观但保留滚动能力（鼠标滚轮/触控板仍可滚动）
+      '.awf-scroll-hidden{scrollbar-width:none;-ms-overflow-style:none}' +
+      '.awf-scroll-hidden::-webkit-scrollbar{display:none;width:0;height:0}' +
       // 徽章统一尺寸：所有优先级/状态 Pill 同高同字号，仅用颜色/边框区分等级
       '.awf-pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;' +
       'font-size:11px;font-weight:600;line-height:16px;padding:1px 8px;white-space:nowrap;box-sizing:border-box}' +
@@ -2933,10 +2936,10 @@ window.__ModuleLoader__.load({
           copyBtn)))
 
       // ---- 当前任务（DEV-024：宽面板两列网格，窄面板 auto-fit 自动回退单列）
-      // 列表滚动框统一几何：width:100% + border-box，不额外加右内边距也不预留 gutter，
-      // 没有滚动条时 item 保持整宽；出现滚动条时两个列表同宽，滚动条自然竖向对齐。
+      // 列表滚动框统一几何：width:100% + border-box + 隐藏滚动条但保留滚动能力，
+      // item 始终占满整宽并与分区标题/其他分区左缘对齐。
       const listScrollBox = {
-        width: '100%', boxSizing: 'border-box',
+        width: '100%', boxSizing: 'border-box', scrollbarWidth: 'none',
       }
       items.push(h(SectionTitle, { key: 'cur-h', label: '当前任务', count: ledger.current.length, section: 'current' }))
       if (ledger.current.length > 0) {
@@ -2949,7 +2952,7 @@ window.__ModuleLoader__.load({
         })
         items.push(h('div', {
           key: 'cur-grid',
-          className: 'awf-tasks',
+          className: 'awf-tasks awf-scroll-hidden',
           style: Object.assign({}, listScrollBox, {
             // 任务卡恢复单列：步骤条、验收进度和操作区内容高度不同，双列会造成行内卡片错位。
             display: 'flex', flexDirection: 'column',
@@ -2993,6 +2996,7 @@ window.__ModuleLoader__.load({
       if (typeRows.length > 0) {
         cardChildren.push(h('div', {
           key: 'rows',
+          className: 'awf-row-list awf-scroll-hidden',
           style: Object.assign({}, listScrollBox, {
             // DEV-043：待办长列表滚动容器（同当前任务）
             maxHeight: 280, overflowY: 'auto',

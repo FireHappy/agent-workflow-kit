@@ -1,4 +1,10 @@
+## [1.9.14] - 2026-12-22
+
+### Changed
+- **隐藏看板列表滚动条外观，保留滚动能力**：当前任务与待办长列表仍为 `overflowY:auto` + 限高滚动，但通过 `scrollbar-width:none` / `::-webkit-scrollbar{display:none}` 隐藏滚动条外观，item 始终占满整宽并与分区标题对齐。
+
 ## [1.9.13] - 2026-12-22
+
 
 ### Changed
 - **opencode-awf-dashboard 0.1.2**：最近完成最多显示 5 条（与 DSH 看板一致，原为 8 条）；当前任务/待办滚动区域去掉固定右内边距，没有滚动条时 item 保持整宽。

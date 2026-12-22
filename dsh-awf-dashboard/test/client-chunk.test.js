@@ -351,7 +351,7 @@ test('DEV-246 AwfIcon：宿主提供 IconChecklistOutlineRegular 时用它', () 
 })
 
 // ---- 滚动条对齐：当前任务 / 待办两个滚动框水平几何必须完全一致 ----
-test('滚动条对齐：当前任务与待办滚动容器同宽同盒模型，且无滚动条时不额外缩窄', () => {
+test('列表对齐：当前任务与待办滚动容器同宽同盒模型、隐藏滚动条但保留滚动', () => {
   const mod = loadClient()
   const ledger = {
     project: { name: 'demo', path: '/tmp/demo' },
@@ -371,15 +371,20 @@ test('滚动条对齐：当前任务与待办滚动容器同宽同盒模型，�
     return s && s.overflowY === 'auto' && (s.maxHeight === 320 || s.maxHeight === 280)
   })
   assert.equal(scrolls.length, 2, '当前任务与待办两个列表滚动容器存在')
-  const [a, b] = scrolls.map((n) => n.props.style)
+  const a = scrolls[0].props.style
+  const b = scrolls[1].props.style
   assert.equal(a.width, '100%')
   assert.equal(b.width, '100%')
   assert.equal(a.boxSizing, 'border-box')
   assert.equal(b.boxSizing, 'border-box')
-  assert.equal(a.paddingRight, b.paddingRight, '两侧内边距一致，滚动条才能竖向对齐')
-  assert.equal(a.paddingRight, undefined, '不额外加右内边距：没有滚动条时 item 保持整宽')
+  assert.equal(a.paddingRight, undefined, '不额外加右内边距：item 保持整宽')
+  assert.equal(b.paddingRight, undefined, '不额外加右内边距：item 保持整宽')
   assert.equal(a.scrollbarGutter, b.scrollbarGutter, '两侧 gutter 策略一致')
-  assert.equal(a.scrollbarGutter, undefined, '不预留 gutter：没有滚动条时不占宽')
+  assert.equal(a.scrollbarGutter, undefined, '不预留 gutter：不占宽')
+  assert.equal(a.scrollbarWidth, 'none', '隐藏滚动条外观但保留 overflowY:auto 滚动')
+  assert.equal(b.scrollbarWidth, 'none', '隐藏滚动条外观但保留 overflowY:auto 滚动')
+  assert.ok(String(scrolls[0].props.className).includes('awf-scroll-hidden'))
+  assert.ok(String(scrolls[1].props.className).includes('awf-scroll-hidden'))
 })
 
 // ---- SECTION-ICON：当前任务/待办/最近完成 三个分区各有独立图标与语义色 ----
