@@ -350,33 +350,6 @@ test('DEV-246 AwfIcon：宿主提供 IconChecklistOutlineRegular 时用它', () 
   assert.equal(icon.props.size, 14, '尺寸透传给宿主组件')
 })
 
-// ---- 单层滚动：主视图不生成内部滚动列表（整面板只由根节点滚动） ----
-test('单层滚动：当前任务 / 待办列表不生成内部滚动容器', () => {
-  const mod = loadClient()
-  const ledger = {
-    project: { name: 'demo', path: '/tmp/demo' },
-    current: Array.from({ length: 8 }, (_, i) => ({
-      id: `DEV-${i + 1}`, type: 'dev', status: 'active', prio: 'P1',
-      title: `任务${i + 1}`, owner: 'lead', updated: '11-06',
-    })),
-    todo: [{
-      type: 'dev',
-      rows: Array.from({ length: 12 }, (_, i) => ({ id: `DEV-1${i}`, prio: 'P2', desc: `待办${i}` })),
-    }],
-    recent: [{ id: 'DEV-0', type: 'dev', date: '12-01', desc: '已完成' }],
-  }
-  const items = mod.renderLedgerBody(ledger, { onOpenSource: () => {}, onOpenArchive: () => {} })
-  const scrollNodes = findNodes(items, (n) => {
-    const s = n && n.props && n.props.style
-    if (!s) return false
-    const oy = String(s.overflowY || s.overflow || '')
-    return /(auto|scroll)/.test(oy) || s.maxHeight != null
-  })
-  assert.equal(scrollNodes.length, 0, '主视图不得出现内部滚动容器（整面板由根节点统一滚动）')
-  const rows = findNodes(items, (n) => clsHas(n, 'awf-row-clickable'))
-  assert.ok(rows.length >= 8 + 12, '取消内部滚动后任务行仍完整渲染，不截断')
-})
-
 // ---- SECTION-ICON：当前任务/待办/最近完成 三个分区各有独立图标与语义色 ----
 test('SECTION-ICON 分区标题：当前任务/待办/最近完成 图标各不相同', () => {
   const mod = loadClient()

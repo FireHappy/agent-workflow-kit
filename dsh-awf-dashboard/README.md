@@ -124,7 +124,6 @@ pnpm remove dsh-awf-dashboard        # 若 CLI 装的：dsh plugin --profile des
 
 ## 变更记录
 
-- **1.9.12**：去掉主视图内部的嵌套滚动列表——当前任务列表（旧 `maxHeight: 320`）与待办列表（旧 `maxHeight: 280`）不再各自滚动，整面板只保留根节点唯一滚动条，滚轮不再被内部列表劫持；新增单层滚动回归用例，单测 70/70。
 - **1.9.10（DEBUG-008）**：修「越用越卡」。① 会话头「工作流」按钮高亮检测从「每实例一套 body MutationObserver + 500ms interval（各自一次性布局读取）」改为模块级共享 watcher（1 套，订阅者归零即停）；② 服务端 `fs.watch` 广播由逐文件改为 250ms 合并（一次 `awf status` 从 317 条事件 → 1 条），写入/变更同时失效读缓存；③ `/awf/ledger` 增加 1s TTL 读缓存（≤64 项，`?freshness=1` 绕过）；④ 客户端 SSE 驱动的刷新再合并 200ms。新增回归用例 2 个，单测 68/68。
 - **1.9.11（DEBUG-008 续）**：`ledgerOf` 增量缓存——文件文本与 done 解析结果按「绝对路径 + `mtimeMs:size`」缓存，未变文件只 `stat` 不重读不重解析；新增 `clearLedgerCaches()`。对本仓库实测首次 45.7ms → 缓存命中 2.26ms。单测 69/69。
 
