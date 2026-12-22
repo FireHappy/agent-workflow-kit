@@ -51,14 +51,11 @@ function loadingState(message) {
   ])
 }
 
-function projectCard(data) {
+function projectCard(data, refreshControl) {
   const project = data.project || {}
   const fresh = data.status && data.status.fresh
   const chips = []
   chips.push(ui.badge({ text: fresh ? '账本新鲜' : '账本需刷新', variant: fresh ? 'success' : 'warning' }))
-  if (project.frameworkVersion) {
-    chips.push(ui.badge({ text: `骨架 v${project.frameworkVersion}`, variant: 'subtle', mono: true }))
-  }
   const updated = data.status && data.status.updatedMs
     ? `status.md 更新于 ${formatDateTime(data.status.updatedMs)}`
     : '未找到 status.md 更新时间'
@@ -67,6 +64,7 @@ function projectCard(data) {
     ui.row({ w: 'full', gap: 6, align: 'center', wrap: true }, [
       ui.text(project.name || '未命名项目', { size: 15, weight: 'semibold', color: 'text-strong', grow: 1, shrink: true }),
       ...chips,
+      refreshControl || null,
     ]),
     project.purpose ? ui.text(`⌁ ${project.purpose}`, { size: 12, color: 'text-weak', wrap: true }) : null,
     ui.text(project.path || '', { size: 11, color: 'text-weaker', mono: true, wrap: true }),
@@ -192,7 +190,7 @@ function recentRow(view, item, actions) {
   ])
 }
 
-function mainScroll(view, props, data, state, actions, error) {
+function mainScroll(view, props, data, state, actions, error, refreshControl) {
   const current = data.current || []
   const recent = data.recent || []
   const groups = data.todoRows || []
@@ -230,7 +228,7 @@ function mainScroll(view, props, data, state, actions, error) {
     gap: 14,
   }, [
     error ? errorBanner(error) : null,
-    projectCard(data),
+    projectCard(data, refreshControl),
 
     ui.col({ w: 'full', gap: 6 }, [
       sectionHeader('checklist', '当前任务', current.length, 'accent'),
@@ -374,16 +372,9 @@ function buildPanelTree(view, props, state, actions) {
   const entry = state.entry || {}
   const detail = state.detail && state.detail.directory === directory ? state.detail : null
 
-  const header = ui.row({
-    w: 'full',
-    gap: 8,
-    align: 'center',
-    px: 14,
-    py: 10,
-    fill: 'bg-base',
-  }, [
-    ui.icon('checklist', { size: 14, color: 'accent' }),
-    ui.text('Agent Workflow', { size: 13, weight: 'semibold', color: 'text-strong', grow: 1 }),
+  // 面板自身的标题栏已显示插件名，不再重复渲染「Agent Workflow」标题行；
+  // 刷新按钮并入项目卡右上角，保持顶部空间紧凑。
+  const refreshControl = ui.row({ gap: 4, align: 'center' }, [
     entry.loading && entry.data
       ? ui.text('刷新中…', { size: 11, color: 'text-weaker' })
       : null,
@@ -422,14 +413,10 @@ function buildPanelTree(view, props, state, actions) {
     body = uninitializedState(directory, Boolean(entry.loading), { onRefresh: view.Handler(actions.onRefresh) })
   } else {
     // 单一主滚动容器：直接挂在面板根节点下，不额外包一层，避免嵌套滚动/高度约束失效
-    body = mainScroll(view, props, entry.data, state, actions, entry.error || '')
+    body = mainScroll(view, props, entry.data, state, actions, entry.error || '', refreshControl)
   }
 
-  const rootChildren = detail
-    ? [body]
-    : [header, ui.divider({}), body]
-
-  return ui.col({ w: 'full', h: 'full', fill: 'bg-base' }, rootChildren)
+  return ui.col({ w: 'full', h: 'full', fill: 'bg-base' }, [body])
 }
 
 module.exports = {

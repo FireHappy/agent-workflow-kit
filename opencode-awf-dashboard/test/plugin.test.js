@@ -370,10 +370,13 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
   tree = panel.render(view, PANEL_PROPS)
   let text = textContent(tree)
 
+  // 面板标题栏已显示插件名，面板内不再重复渲染「Agent Workflow」标题行
+  assert.equal(text.includes('Agent Workflow'), false)
   assert.ok(text.includes('示例项目'))
   assert.ok(text.includes('验证 OpenCode 看板'))
   assert.ok(text.includes('账本新鲜'))
-  assert.ok(text.includes('骨架 v1.6.0'))
+  assert.equal(text.includes('骨架 v1.6.0'), false, '项目卡不显示骨架版本徽章')
+  assert.equal(text.includes('骨架'), false)
   assert.ok(text.includes('当前任务'))
   assert.ok(text.includes('OpenCode 版工作流看板插件'))
   assert.ok(text.includes('DEV-249'))
