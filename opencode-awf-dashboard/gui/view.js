@@ -192,7 +192,7 @@ function recentRow(view, item, actions) {
   ])
 }
 
-function mainScroll(view, props, data, state, actions) {
+function mainScroll(view, props, data, state, actions, error) {
   const current = data.current || []
   const recent = data.recent || []
   const groups = data.todoRows || []
@@ -218,7 +218,18 @@ function mainScroll(view, props, data, state, actions) {
     }),
   })
 
-  return ui.col({ w: 'full', grow: 1, scrollY: true, px: 14, py: 12, gap: 14 }, [
+  return ui.col({
+    w: 'full',
+    grow: 1,
+    minH: 0,
+    shrink: true,
+    scrollY: true,
+    clip: true,
+    px: 14,
+    py: 12,
+    gap: 14,
+  }, [
+    error ? errorBanner(error) : null,
     projectCard(data),
 
     ui.col({ w: 'full', gap: 6 }, [
@@ -309,7 +320,17 @@ function detailView(view, props, detail, actions) {
       errorBanner(detail.error),
     ])
   } else {
-    body = ui.col({ w: 'full', grow: 1, scrollY: true, px: 14, py: 10, gap: 8 }, [
+    body = ui.col({
+      w: 'full',
+      grow: 1,
+      minH: 0,
+      shrink: true,
+      scrollY: true,
+      clip: true,
+      px: 14,
+      py: 10,
+      gap: 8,
+    }, [
       detail.missingBlock
         ? ui.text(
           detail.file === 'todo'
@@ -322,7 +343,7 @@ function detailView(view, props, detail, actions) {
     ])
   }
 
-  return ui.col({ w: 'full', h: 'full', fill: 'bg-base' }, [
+  return ui.col({ w: 'full', h: 'full', minH: 0, clip: true, fill: 'bg-base' }, [
     header,
     ui.divider({}),
     titleBlock,
@@ -387,17 +408,15 @@ function buildPanelTree(view, props, state, actions) {
   } else if (!entry.data.initialized) {
     body = uninitializedState(directory, Boolean(entry.loading), { onRefresh: view.Handler(actions.onRefresh) })
   } else {
-    body = ui.col({ w: 'full', grow: 1, gap: 0 }, [
-      entry.error ? ui.col({ w: 'full', px: 14, pt: 10 }, [errorBanner(entry.error)]) : null,
-      mainScroll(view, props, entry.data, state, actions),
-    ])
+    // 单一主滚动容器：直接挂在面板根节点下，不额外包一层，避免嵌套滚动/高度约束失效
+    body = mainScroll(view, props, entry.data, state, actions, entry.error || '')
   }
 
   const rootChildren = detail
     ? [body]
     : [header, ui.divider({}), body]
 
-  return ui.col({ w: 'full', h: 'full', fill: 'bg-base' }, rootChildren)
+  return ui.col({ w: 'full', h: 'full', minH: 0, clip: true, fill: 'bg-base' }, rootChildren)
 }
 
 module.exports = {

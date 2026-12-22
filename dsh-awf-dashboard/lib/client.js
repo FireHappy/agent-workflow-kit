@@ -2723,6 +2723,8 @@ window.__ModuleLoader__.load({
         ref: paneRef,
         style: {
           fontSize: F(13), color: C.text, height: '100%', overflowY: 'auto',
+          // 整面板唯一滚动容器：当前任务 / 待办 / 最近完成都在这里统一滚动，
+          // 不在任何列表内部再设置 maxHeight/overflowY（避免嵌套滚动条）。
           padding: '12px 12px 20px', boxSizing: 'border-box',
         },
       },
@@ -2949,9 +2951,8 @@ window.__ModuleLoader__.load({
             // 任务卡恢复单列：步骤条、验收进度和操作区内容高度不同，双列会造成行内卡片错位。
             display: 'flex', flexDirection: 'column',
             gap: 10, width: '100%',
-            // DEV-043：长列表滚动容器——任务多时不撑高面板，区域内滚动
-            maxHeight: 320, overflowY: 'auto',
-            paddingRight: 4,
+            // 单层滚动：不在列表内部再套 maxHeight/overflowY，由 Dashboard 根节点统一滚动
+            // （避免出现多个滚动条与内部嵌套滚动劫持滚轮）。
           },
         }, taskCards))
       } else {
@@ -2989,10 +2990,7 @@ window.__ModuleLoader__.load({
       if (typeRows.length > 0) {
         cardChildren.push(h('div', {
           key: 'rows',
-          style: {
-            // DEV-043：待办长列表滚动容器（同当前任务）
-            maxHeight: 280, overflowY: 'auto', paddingRight: 4,
-          },
+          // 单层滚动：待办行不再自建滚动容器，整面板统一由根节点滚动
         },
           typeRows.map((r) => {
             const key = r.type + ':' + r.id

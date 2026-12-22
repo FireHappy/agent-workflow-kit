@@ -8,3 +8,4 @@
 2026-12-18 10:48 | mode=full | task_id=DEV-247 | skill=dev | reason=跨多个技能源与 smoke 测试，需完整 dev 生命周期 | outcome=开始实现
 2026-12-18 11:02 | mode=full | task_id=DEV-248 | skill=dev | reason=多仓 Release tag 检查：新增脚本/测试/技能规则，需验证、复核、归档 | outcome=recorded
 2026-12-21 18:03 | mode=full | task_id=DEV-249 | skill=dev | reason=新增 OpenCode Desktop 看板插件（新插件包+账本解析+测试），走完整 dev 流程 | outcome=开始调研与实现
+2026-12-22 11:52 | mode=light | task_id=- | skill=- | reason=修复 DSH 看板内嵌滚动列表：去掉当前任务/待办内部滚动，保留整面板唯一滚动 | outcome=recorded

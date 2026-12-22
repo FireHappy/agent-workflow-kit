@@ -383,6 +383,15 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
   assert.ok(text.includes('已完成任务'))
   assert.ok(text.includes('2026-12-18'))
 
+  // 主列表滚动容器必须有高度约束（minH:0/shrink/clip），否则长任务列表会被裁剪而没有滚动条
+  const scrollContainers = findAll(tree, (node) => node.tag === 'col' && node.props && node.props.scrollY === true)
+  assert.ok(scrollContainers.length >= 1)
+  for (const container of scrollContainers) {
+    assert.equal(container.props.minH, 0)
+    assert.equal(container.props.shrink, true)
+    assert.equal(container.props.clip, true)
+  }
+
   const tabs = findAll(tree, (node) => node.tag === 'tabs')
   assert.equal(tabs.length, 1)
   assert.equal(tabs[0].props.value, 'dev')
@@ -411,6 +420,10 @@ test('renders the ledger, switches todo tabs, opens task/archive detail, and goe
   assert.equal(markdown.length, 1)
   assert.ok(markdown[0].props.source.startsWith('## [DEV-249]'))
   assert.ok(markdown[0].props.source.includes('### 验收标准'))
+  const detailScroll = findAll(tree, (node) => node.tag === 'col' && node.props && node.props.scrollY === true)
+  assert.ok(detailScroll.length >= 1)
+  assert.equal(detailScroll[0].props.minH, 0)
+  assert.equal(detailScroll[0].props.shrink, true)
 
   const openFileBtn = findAll(tree, (node) => node.tag === 'button' && node.props.text === '打开源文件')[0]
   assert.ok(openFileBtn)
