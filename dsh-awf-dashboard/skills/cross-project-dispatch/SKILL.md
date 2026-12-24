@@ -31,6 +31,8 @@ PEER="${AGENTS_HOME:-$HOME/.agents}/skills/cross-project-dispatch/scripts/awf-pe
 "$PEER" list --project .
 # 2) 直接向已有会话派发（默认异步，返回 task_id）
 "$PEER" send opencode:ses_xxx "修复 xxx 并补测试"
+# 2b) 按 Worker 自动选会话（匹配会话标题/session id，按客户端优先级；默认异步）
+"$PEER" send --worker codex-pet "review 一下最近的修改" --project .
 # 3) 等结果（或 send 时加 --wait）
 "$PEER" wait p-20261224-xxxxxx --timeout 600
 # 4) 读取会话最近消息 / 查看派发任务
@@ -39,12 +41,17 @@ PEER="${AGENTS_HOME:-$HOME/.agents}/skills/cross-project-dispatch/scripts/awf-pe
 ```
 
 - 目标格式：`opencode:<session id>` / `dsh:<session id>` / `codex:<thread id>`
+- Worker 路由优先级（`send --worker <name>`，可用 `AWF_PEER_CALLER` 指定来源、`AWF_PEER_PRIORITY` 覆盖顺序）：
+  - OpenCode 发起：OpenCode → DSH → Codex
+  - DSH 发起：DSH → OpenCode → Codex
+  - 其他来源/无法判断：DSH → OpenCode → Codex
+  - Codex 永远最低；按 `--project` 过滤，优先空闲会话，跳过 OpenCode 当前会话自身；同一 Worker 多客户端只选一个执行
 - 适配器：
   - OpenCode：`opencode run --session` + `opencode api`（`/api/session/active`、消息接口）
   - DSH：GUI Web RPC（自动发现 lsof 端口 + 凭证自签 cookie；`session/list`、`session/page`、`session/prompt`）
   - Codex：`codex exec resume` + `~/.codex/sessions` 读取；结果通过 `-o` 文件取回
 - 任务状态与日志在 `~/.agents/.awf-peer/`（`AWF_PEER_HOME` 可覆盖）；`send` 默认异步，`--wait` 同步；退出码：0 成功 / 1 失败 / 2 超时
-- 不在会话列表里猜会话：先 `list` 确认，或由用户/Worker 注册表指定；同一 task_id 续查用 `wait`/`status`
+- 不在会话列表里猜会话：显式 target，或用 `--worker <name>` 按会话标题匹配 + 客户端优先级选一个空闲会话；同一 task_id 续查用 `wait`/`status`
 
 > 旧的跨项目票据流程（`awf-dispatch` + G1–G4 + 回执/账本）保留在下方，用于需要目标仓库工作流门禁、账本落账、跨仓库核验的场景。
 

@@ -6,6 +6,7 @@ OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消
 
   awf-peer list [--project DIR] [--client opencode|dsh|codex] [--json]
   awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
+  awf-peer send --worker <name> "任务内容" [--project DIR] [--wait]   # 按优先级选客户端绑定
   awf-peer wait <task_id> [--timeout 600] [--json]
   awf-peer read <client>:<session_id> [--last 5] [--json]
   awf-peer status [<task_id>] [--json]
@@ -191,6 +192,102 @@ def parse_target(value: str) -> tuple:
     if not session_id:
         raise PeerError("缺少 session_id")
     return client, session_id
+
+
+def detect_caller() -> str:
+    """判断当前派发是由哪个客户端发起的；可用 AWF_PEER_CALLER 覆盖。"""
+    explicit = os.environ.get("AWF_PEER_CALLER", "").strip().lower()
+    if explicit in CLIENTS:
+        return explicit
+    if os.environ.get("OPENCODE_SESSION_ID") or os.environ.get("OPENCODE") == "1":
+        return "opencode"
+    if os.environ.get("DSH_SESSION_ID") or os.environ.get("DSH_AGENT_ID"):
+        return "dsh"
+    if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"):
+        return "codex"
+    return ""
+
+
+def client_priority(caller: str) -> list:
+    """轻量路由优先级：OpenCode 发起优先 OpenCode，其次 DSH、Codex；
+    其他来源（或无法判断）按在线可用的 DSH → OpenCode → Codex 顺序。"""
+    override = os.environ.get("AWF_PEER_PRIORITY", "").strip().lower()
+    if override:
+        order = [part.strip() for part in override.split(",") if part.strip() in CLIENTS]
+        if order:
+            for client in CLIENTS:
+                if client not in order:
+                    order.append(client)
+            return order
+    if caller == "opencode":
+        return ["opencode", "dsh", "codex"]
+    if caller == "dsh":
+        return ["dsh", "opencode", "codex"]
+    return ["dsh", "opencode", "codex"]
+
+
+def worker_title_matches(session: dict, worker: str) -> bool:
+    query = worker.strip().lower()
+    if not query:
+        return False
+    if str(session.get("session_id") or "").lower() == query:
+        return True
+    title = str(session.get("title") or "").lower()
+    if query in title:
+        return True
+    tokens = [tok for tok in re.split(r"[^0-9a-zA-Z\u4e00-\u9fff]+", query) if tok]
+    if tokens:
+        title_tokens = re.split(r"[^0-9a-z\u4e00-\u9fff]+", title)
+        if all(tok in title_tokens or tok in title for tok in tokens):
+            return True
+    return False
+
+
+def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
+    """按优先级在多个客户端的同项目会话里找匹配的 Worker（标题或 session id）。"""
+    caller = detect_caller()
+    order = client_priority(caller)
+    self_opencode = os.environ.get("OPENCODE_SESSION_ID") or ""
+    warnings = []
+    busy_matches = []
+    for client in order:
+        try:
+            if client == "opencode":
+                sessions = opencode_list(project, limit)
+            elif client == "dsh":
+                sessions = dsh_list(project, limit)
+            elif client == "codex":
+                sessions = codex_list(project, limit)
+            else:
+                continue
+        except PeerError as error:
+            warnings.append(f"{client}: {error}")
+            continue
+        matched = [s for s in sessions if worker_title_matches(s, worker)]
+        # 避免 OpenCode 当前会话把任务派给自己
+        if client == "opencode" and self_opencode:
+            matched = [s for s in matched if s.get("session_id") != self_opencode]
+        if not matched:
+            continue
+        idle = [s for s in matched if s.get("status") != "running"]
+        if idle:
+            chosen = idle[0]
+            return {
+                "client": client,
+                "session_id": chosen["session_id"],
+                "title": chosen.get("title") or "",
+                "caller": caller,
+                "priority": order,
+                "selected_by": "priority:" + ",".join(order),
+            }
+        busy_matches.extend(matched)
+    detail = "；".join(warnings[-3:]) if warnings else ""
+    if busy_matches:
+        names = ", ".join(f"{m['client']}:{m['session_id']}({m.get('title','')})" for m in busy_matches[:5])
+        raise PeerError(f"找到匹配 worker「{worker}」的会话但都在运行中：{names}")
+    if detail:
+        raise PeerError(f"没有找到匹配 worker「{worker}」的空闲会话（{detail}）")
+    raise PeerError(f"没有找到匹配 worker「{worker}」的空闲会话（优先级：{' → '.join(order)}；可用 awf-peer list 查看会话标题）")
 
 
 # ---------------------------------------------------------------------------
@@ -1306,14 +1403,28 @@ def cmd_read(args) -> int:
 
 
 def cmd_send(args) -> int:
-    client, session_id = parse_target(args.target)
     project = normalize_project(args.project)
-    message = " ".join(args.message).strip()
+    selected = None
+    if args.worker:
+        # 用 --worker 时没有必需的位置 target；argparse 会把第一个消息词放进 args.target
+        parts = ([args.target] if args.target else []) + list(args.message or [])
+        message = " ".join(parts).strip()
+        selected = resolve_worker(project, args.worker)
+        client, session_id = selected["client"], selected["session_id"]
+    else:
+        if not args.target:
+            raise PeerError("缺少目标：传 <client>:<session_id>，或用 --worker <name> 按 Worker 自动选")
+        client, session_id = parse_target(args.target)
+        message = " ".join(args.message).strip()
     if message == "-" or not message:
         message = sys.stdin.read().strip()
     if not message:
         raise PeerError("任务内容不能为空（传文本，或用 `-` 从 stdin 读取）")
     task = dispatch(client, session_id, project, message)
+    if selected:
+        task["worker"] = args.worker
+        task["selected_by"] = selected.get("selected_by")
+        save_task(task)
     if args.wait:
         status, detail = wait_task(task, args.timeout)
         if args.json:
@@ -1407,8 +1518,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--json", action="store_true")
     p_list.set_defaults(func=cmd_list)
 
-    p_send = sub.add_parser("send", help="向已有会话派发任务（默认异步，--wait 同步取结果）")
-    p_send.add_argument("target", help="<client>:<session_id>")
+    p_send = sub.add_parser("send", help="向已有会话或 Worker 派发任务（默认异步，--wait 同步取结果）")
+    p_send.add_argument("target", nargs="?", help="<client>:<session_id>；用 --worker 时省略")
+    p_send.add_argument("--worker", help="按会话标题/session id 匹配 Worker，并按客户端优先级选择空闲会话")
     p_send.add_argument("message", nargs="*", help="任务内容；传 - 从 stdin 读取")
     p_send.add_argument("--project", help="项目目录（默认当前目录/git 根）")
     p_send.add_argument("--wait", action="store_true", help="等待任务完成并输出结果")

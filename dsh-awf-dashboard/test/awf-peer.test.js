@@ -53,7 +53,7 @@ def save(d):
     open(state_path, "w").write(json.dumps(d))
 args = sys.argv[1:]
 if args[:2] == ["session", "list"]:
-    print(json.dumps([{"id": "ses_test", "title": "OC Worker", "updated": 3000, "created": 1000, "directory": os.environ["FAKE_PROJECT"]}]))
+    print(json.dumps([{"id": "ses_test", "title": "pet-worker OpenCode", "updated": 3000, "created": 1000, "directory": os.environ["FAKE_PROJECT"]}]))
 elif args[:2] == ["api", "get"] and args[2] == "/api/session/active":
     print(json.dumps({"data": {}}))
 elif args[:2] == ["api", "get"] and "/message?" in args[2]:
@@ -95,7 +95,7 @@ sys.exit(2)
   const codexSession = '01a2b3c4-d5e6-7f80-9a0b-1c2d3e4f5a6b'
   const rolloutLines = [
     { type: 'session_meta', payload: { session_id: codexSession, id: codexSession, cwd: project, runtime_workspace_roots: [project], timestamp: '2026-12-24T10:00:00Z' } },
-    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'codex old task' }] } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'pet-worker codex old task' }] } },
     { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'codex old reply' }] } },
     { type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'codex old reply' } },
   ].map((line) => JSON.stringify(line)).join('\n') + '\n'
@@ -140,7 +140,7 @@ sys.exit(2)
             cwd: project,
             running: dshState.running,
             updatedAt: dshState.running ? 5000 : 4000,
-            projections: { asOfSeq: dshState.messages.length, values: { title: 'DSH Worker' } },
+            projections: { asOfSeq: dshState.messages.length, values: { title: 'pet-worker DSH' } },
           }],
         })
       }
@@ -198,11 +198,11 @@ test('awf-peer: list / read 跨 OpenCode、DSH、Codex 聚合会话', async () =
     const byClient = Object.fromEntries(sessions.map((s) => [s.client, s]))
     assert.equal(byClient.opencode.session_id, 'ses_test')
     assert.equal(byClient.opencode.status, 'idle')
-    assert.equal(byClient.opencode.title, 'OC Worker')
+    assert.equal(byClient.opencode.title, 'pet-worker OpenCode')
     assert.equal(byClient.dsh.session_id, 'session-dsh-1')
-    assert.equal(byClient.dsh.title, 'DSH Worker')
+    assert.equal(byClient.dsh.title, 'pet-worker DSH')
     assert.equal(byClient.codex.session_id, fixture.codexSession)
-    assert.equal(byClient.codex.title, 'codex old task')
+    assert.equal(byClient.codex.title, 'pet-worker codex old task')
 
     for (const target of [
       'opencode:ses_test',
@@ -255,6 +255,52 @@ test('awf-peer: send / wait 直发三个客户端会话并取回结果', async (
     const tasks = JSON.parse(status.stdout)
     assert.ok(tasks.length >= 3)
     assert.ok(tasks.every((t) => t.status === 'done'))
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true })
+  }
+})
+
+
+test('awf-peer: --worker 按客户端优先级选会话（当前客户端优先，Codex 最低）', async () => {
+  const fixture = await makeFixture()
+  try {
+    // OpenCode 发起：OpenCode > DSH > Codex，优先 OpenCode 的 pet-worker
+    const ocRoute = await runPeer(
+      ['send', '--worker', 'pet-worker', 'route from opencode', '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
+      { ...fixture.env, AWF_PEER_CALLER: 'opencode' },
+      fixture.project,
+    )
+    assert.equal(ocRoute.code, 0, ocRoute.stderr)
+    const ocDone = JSON.parse(ocRoute.stdout)
+    assert.equal(ocDone.client, 'opencode')
+    assert.equal(ocDone.session_id, 'ses_test')
+    assert.equal(ocDone.worker, 'pet-worker')
+    assert.match(ocDone.result, /opencode reply: route from opencode/)
+
+    // DSH 发起：DSH > OpenCode > Codex，优先 DSH 的 pet-worker
+    const dshRoute = await runPeer(
+      ['send', '--worker', 'pet-worker', 'route from dsh', '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
+      { ...fixture.env, AWF_PEER_CALLER: 'dsh' },
+      fixture.project,
+    )
+    assert.equal(dshRoute.code, 0, dshRoute.stderr)
+    const dshDone = JSON.parse(dshRoute.stdout)
+    assert.equal(dshDone.client, 'dsh')
+    assert.equal(dshDone.session_id, 'session-dsh-1')
+    assert.match(dshDone.result, /dsh reply: route from dsh/)
+
+    // OpenCode / DSH 都没有该 Worker 时才落到 Codex
+    const cxRoute = await runPeer(
+      ['send', '--worker', 'pet-worker-codex', 'route to codex', '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
+      { ...fixture.env, AWF_PEER_CALLER: 'dsh' },
+      fixture.project,
+    )
+    assert.equal(cxRoute.code, 0, cxRoute.stderr)
+    const cxDone = JSON.parse(cxRoute.stdout)
+    assert.equal(cxDone.client, 'codex')
+    assert.equal(cxDone.session_id, fixture.codexSession)
+    assert.match(cxDone.result, /codex reply: route to codex/)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true })
