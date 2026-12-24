@@ -145,7 +145,9 @@ sys.exit(2)
         })
       }
       if (method === 'session/page') {
-        const records = dshState.messages.map((m, index) => ({
+        const req = (JSON.parse(body).payload.args || {}).request || {}
+        const through = Number.isInteger(req.throughSeq) ? req.throughSeq : dshState.messages.length
+        const records = dshState.messages.slice(0, through).map((m, index) => ({
           seq: index + 1,
           event: {
             type: m.role === 'user' ? 'user/message' : 'assistant/message',

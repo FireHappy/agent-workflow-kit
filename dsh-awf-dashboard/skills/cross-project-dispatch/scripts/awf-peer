@@ -731,15 +731,8 @@ def dsh_text(data: dict) -> str:
     return "\n".join(parts).strip()
 
 
-def dsh_messages(project: str, session_id: str, last: int = 5) -> list:
-    api, rows = dsh_connect()
-    row = None
-    for candidate in rows:
-        if isinstance(candidate, dict) and str(candidate.get("sessionId")) == session_id:
-            row = candidate
-            break
-    if row is None:
-        raise PeerError(f"DSH 找不到会话：{session_id}")
+def dsh_messages_from_row(api: DshApi, row: dict, last: int = 5) -> list:
+    session_id = str(row.get("sessionId") or "")
     projections = row.get("projections") or {}
     through = projections.get("asOfSeq") if isinstance(projections, dict) else None
     if not isinstance(through, int):
@@ -766,6 +759,18 @@ def dsh_messages(project: str, session_id: str, last: int = 5) -> list:
             "time": record.get("time") or record.get("timestamp"),
         })
     return messages[-last:]
+
+
+def dsh_messages(project: str, session_id: str, last: int = 5) -> list:
+    api, rows = dsh_connect()
+    row = None
+    for candidate in rows:
+        if isinstance(candidate, dict) and str(candidate.get("sessionId")) == session_id:
+            row = candidate
+            break
+    if row is None:
+        raise PeerError(f"DSH 找不到会话：{session_id}")
+    return dsh_messages_from_row(api, row, last)
 
 
 def dsh_send(task: dict, message: str) -> None:
@@ -826,6 +831,7 @@ def dsh_wait(task: dict, deadline: float) -> tuple:
     prompt_text = str(task.get("message") or "").strip()
     wait_start = time.time()
     started = False
+    empty_done_polls = 0
     while time.time() < deadline:
         rows = api.sessions()
         row = None
@@ -843,7 +849,9 @@ def dsh_wait(task: dict, deadline: float) -> tuple:
         else:
             progressed = started or (isinstance(seq, int) and seq > baseline_seq) or (row.get("updatedAt") or 0) >= prompt_ms - 1500
             if progressed:
-                messages = dsh_messages(task["project"], sid, 30)
+                # 关键：用最新 row 的 asOfSeq 拉 page；dsh_connect 的 rows 是进程启动时缓存，
+                # 长时间 wait 时会让 session/page 停在旧序列，看不到本轮 assistant 输出。
+                messages = dsh_messages_from_row(api, row, 30)
                 # 找到本轮派发的 user 消息，再取它之后的 assistant 文本；
                 # 避免会话原本 busy 时把上一轮的 assistant 回复误当成本轮结果。
                 prompt_index = -1
@@ -863,11 +871,16 @@ def dsh_wait(task: dict, deadline: float) -> tuple:
                         if m.get("role") == "assistant" and m.get("text") and m["text"] != baseline_assistant
                     ]
                     if assistants:
+                        task.pop("error", None)
                         task["result"] = assistants[-1]
                         task["status"] = "done"
                         return "done", assistants[-1]
                 if not running and isinstance(seq, int) and seq > baseline_seq and prompt_index >= 0:
-                    return "error", "DSH 回合结束但未读到 assistant 输出"
+                    empty_done_polls += 1
+                    if empty_done_polls >= 5:
+                        return "error", "DSH 回合结束但未读到 assistant 输出"
+                else:
+                    empty_done_polls = 0
         time.sleep(1.0)
     task["status"] = "timeout"
     return "timeout", f"等待超时（{int(time.time() - wait_start)}s）：任务已送达，可在 DSH GUI 查看或稍后重试 status"
