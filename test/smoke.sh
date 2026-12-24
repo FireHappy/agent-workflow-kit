@@ -4002,6 +4002,35 @@ if [ -f "$KIT_DIR/test/test_release_tags.sh" ]; then
   fi
 fi
 
+# 33.5 跨 agent 轻量直发 awf-peer（OpenCode / DSH / Codex）
+PEER_IMPL="$SKILLS_DIR/cross-project-dispatch/scripts/awf-peer"
+assert_file "$PEER_IMPL" "awf-peer 轻量派发脚本存在"
+if [ -x "$PEER_IMPL" ]; then
+  ok "awf-peer 可执行"
+else
+  bad "awf-peer 不可执行"
+fi
+peer_help="$("$PEER_IMPL" --help 2>&1 || true)"
+for sub in list send wait read status; do
+  if printf '%s\n' "$peer_help" | grep -q "$sub"; then
+    ok "awf-peer --help 含 $sub"
+  else
+    bad "awf-peer --help 缺 $sub"
+  fi
+done
+if grep -q '轻量直发' "$SKILLS_DIR/cross-project-dispatch/SKILL.md"    && grep -q 'awf-peer' "$SKILLS_DIR/cross-project-dispatch/SKILL.md"; then
+  ok "cross-project-dispatch 技能已接入 awf-peer 轻量直发"
+else
+  bad "cross-project-dispatch 技能缺 awf-peer 轻量直发说明"
+fi
+if [ "${SKILL_ONLY:-0}" = "0" ] && command -v node >/dev/null 2>&1; then
+  if out="$(cd "$KIT_DIR/dsh-awf-dashboard" && node --test test/awf-peer.test.js 2>&1)"; then
+    ok "awf-peer 测试通过（$(printf '%s\n' "$out" | grep -E '^ℹ pass ' | tail -1)）"
+  else
+    bad "awf-peer 测试失败：$(printf '%s\n' "$out" | tail -3)"
+  fi
+fi
+
 # 34. DEV-249：OpenCode Desktop GUI 看板插件
 if [ "${SKILL_ONLY:-0}" = "0" ]; then
   assert_file "$KIT_DIR/opencode-awf-dashboard/gui/plugin.toml" "DEV-249 OpenCode 插件 manifest 存在"

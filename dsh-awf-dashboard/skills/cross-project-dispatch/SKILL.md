@@ -1,7 +1,7 @@
 ---
 name: cross-project-dispatch
-description: agent-workflow 跨项目派发流程（Codex 本地项目原生线程优先，DSH 回退）：G1-G4 门→派发→回执→核验→归档。
-whenToUse: 用户要求把任务交给另一个项目、跨仓库协作、目标仓库≠当前工作区、或需 awf-dispatch 派发与回执管理时——自动加载本技能。
+description: agent-workflow 跨 agent 派发技能：轻量直发 awf-peer（OpenCode/DSH/Codex 已有会话 list/send/wait/read）+ 跨项目票据派发 awf-dispatch（G1-G4→回执→核验→归档）。
+whenToUse: 用户要求把任务交给另一个项目、跨仓库协作、目标仓库≠当前工作区、或直接向已有 OpenCode/DSH/Codex 会话派发任务（awf-peer）/需 awf-dispatch 回执管理时——自动加载本技能。
 lifecycle: active
 owner: agent-workflow-kit
 introduced: 2026-11-04
@@ -20,9 +20,37 @@ metrics: trigger_rate, gate_pass_rate, receipt_rate, delivery_failure_rate, user
 
 **路径约定**：文中 `tasks/`、`memory/`、`skills/`、`project.yaml` 均指目标项目 `agent-workflow/` 下的相对路径。
 
+## 轻量直发：awf-peer（v0，优先用）
+
+目标已经定位到具体客户端会话（常驻 worker / 已有 OpenCode、DSH、Codex 会话）时，**直接派发，不写票据、不走 G1–G4、不写回执**；一条命令发出去，按需再取结果。
+
+```sh
+PEER="${AGENTS_HOME:-$HOME/.agents}/skills/cross-project-dispatch/scripts/awf-peer"
+
+# 1) 列当前项目的会话（跨三个客户端，含运行状态）
+"$PEER" list --project .
+# 2) 直接向已有会话派发（默认异步，返回 task_id）
+"$PEER" send opencode:ses_xxx "修复 xxx 并补测试"
+# 3) 等结果（或 send 时加 --wait）
+"$PEER" wait p-20261224-xxxxxx --timeout 600
+# 4) 读取会话最近消息 / 查看派发任务
+"$PEER" read dsh:session-xxx --last 5
+"$PEER" status p-20261224-xxxxxx
+```
+
+- 目标格式：`opencode:<session id>` / `dsh:<session id>` / `codex:<thread id>`
+- 适配器：
+  - OpenCode：`opencode run --session` + `opencode api`（`/api/session/active`、消息接口）
+  - DSH：GUI Web RPC（自动发现 lsof 端口 + 凭证自签 cookie；`session/list`、`session/page`、`session/prompt`）
+  - Codex：`codex exec resume` + `~/.codex/sessions` 读取；结果通过 `-o` 文件取回
+- 任务状态与日志在 `~/.agents/.awf-peer/`（`AWF_PEER_HOME` 可覆盖）；`send` 默认异步，`--wait` 同步；退出码：0 成功 / 1 失败 / 2 超时
+- 不在会话列表里猜会话：先 `list` 确认，或由用户/Worker 注册表指定；同一 task_id 续查用 `wait`/`status`
+
+> 旧的跨项目票据流程（`awf-dispatch` + G1–G4 + 回执/账本）保留在下方，用于需要目标仓库工作流门禁、账本落账、跨仓库核验的场景。
+
 ## 随技能提供的工具
 
-本技能自带 `scripts/awf-dispatch`（Python 3 标准库），不依赖脚手架技能。下文 `awf-dispatch` 均指本技能目录下的脚本；已安装时可调用 `${AGENTS_HOME:-$HOME/.agents}/skills/cross-project-dispatch/scripts/awf-dispatch`。不提供脚手架下的旧派发入口。`DSH_HOME` 只用于 DSH 运行时状态，不用于定位技能文件。
+本技能自带 `scripts/awf-dispatch`（跨项目票据派发）与 `scripts/awf-peer`（轻量跨客户端会话直发），均为 Python 3 标准库，不依赖脚手架技能。下文 `awf-dispatch` 均指本技能目录下的脚本；已安装时可调用 `${AGENTS_HOME:-$HOME/.agents}/skills/cross-project-dispatch/scripts/awf-dispatch`。不提供脚手架下的旧派发入口。`DSH_HOME` 只用于 DSH 运行时状态，不用于定位技能文件。
 
 ## 四道前置门（G1–G4，缺一不可）
 

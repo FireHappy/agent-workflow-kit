@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+"""awf-peer — 轻量跨客户端会话派发（v0）
+
+不做票据、G1-G4 门禁或回执协议，直接从 CLI 把任务发进已在运行的
+OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消息。
+
+  awf-peer list [--project DIR] [--client opencode|dsh|codex] [--json]
+  awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
+  awf-peer wait <task_id> [--timeout 600] [--json]
+  awf-peer read <client>:<session_id> [--last 5] [--json]
+  awf-peer status [<task_id>] [--json]
+
+状态保存在 ~/.agents/.awf-peer/（可用 AWF_PEER_HOME 覆盖）。
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Optional
+
+import urllib.error
+import urllib.parse
+import urllib.request
+
+VERSION = "0.1.0"
+CLIENTS = ("opencode", "dsh", "codex")
+DEFAULT_STATE_DIR = Path(os.environ.get("AWF_PEER_HOME") or (Path.home() / ".agents" / ".awf-peer"))
+
+
+class PeerError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# 通用工具
+# ---------------------------------------------------------------------------
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def iso_time(ms) -> str:
+    if not ms:
+        return ""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ms) / 1000.0))
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def state_home() -> Path:
+    home = DEFAULT_STATE_DIR
+    (home / "tasks").mkdir(parents=True, exist_ok=True)
+    (home / "logs").mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def atomic_write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def load_config() -> dict:
+    path = state_home() / "config.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(data: dict) -> None:
+    atomic_write_json(state_home() / "config.json", data)
+
+
+def task_path(task_id: str) -> Path:
+    return state_home() / "tasks" / (re.sub(r"[^\w.-]", "_", task_id) + ".json")
+
+
+def save_task(task: dict) -> None:
+    task["updated_at"] = now_ms()
+    atomic_write_json(task_path(task["task_id"]), task)
+
+
+def load_task(task_id: str) -> dict:
+    path = task_path(task_id)
+    if not path.is_file():
+        raise PeerError(f"找不到派发任务：{task_id}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise PeerError(f"读取派发任务失败：{task_id}（{error}）")
+    if not isinstance(data, dict):
+        raise PeerError(f"派发任务记录损坏：{task_id}")
+    return data
+
+
+def all_tasks() -> list:
+    tasks = []
+    for path in (state_home() / "tasks").glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("task_id"):
+                tasks.append(data)
+        except (OSError, ValueError):
+            continue
+    tasks.sort(key=lambda item: item.get("created_at") or 0, reverse=True)
+    return tasks
+
+
+def new_task_id() -> str:
+    return "p-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:6])
+
+
+def normalize_project(value: Optional[str]) -> str:
+    raw = Path(value or os.getcwd()).expanduser()
+    try:
+        resolved = raw.resolve()
+    except OSError:
+        resolved = raw.absolute()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=3,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            resolved = Path(proc.stdout.strip()).resolve()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return str(resolved)
+
+
+def path_in_project(cwd: Optional[str], project: str) -> bool:
+    if not cwd:
+        return False
+    try:
+        rc = os.path.realpath(str(cwd))
+        rp = os.path.realpath(project)
+    except OSError:
+        return False
+    return rc == rp or rc.startswith(rp + os.sep)
+
+
+def short_text(text: Optional[str], limit: int = 60) -> str:
+    value = re.sub(r"\s+", " ", str(text or "")).strip()
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def read_log_tail(path: Optional[str], limit: int = 2000) -> str:
+    if not path or not Path(path).is_file():
+        return ""
+    try:
+        data = Path(path).read_bytes()
+        return data[-limit:].decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def parse_target(value: str) -> tuple:
+    if ":" not in value:
+        raise PeerError("目标格式应为 <client>:<session_id>，例如 opencode:ses_xxx / dsh:session-xxx / codex:<uuid>")
+    client, session_id = value.split(":", 1)
+    client = client.strip().lower()
+    session_id = session_id.strip()
+    if client not in CLIENTS:
+        raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
+    if not session_id:
+        raise PeerError("缺少 session_id")
+    return client, session_id
+
+
+# ---------------------------------------------------------------------------
+# 后台进程任务（OpenCode / Codex）
+# ---------------------------------------------------------------------------
+
+def spawn_tracked(args: list, cwd: str, log_path: str, rc_path: str) -> int:
+    """脱离父进程执行命令；stdout/err 写 log，退出码写 rc 文件。"""
+    shell_cmd = 'log="$1"; rc="$2"; shift 2; "$@" >"$log" 2>&1; printf "%s" "$?" >"$rc"'
+    proc = subprocess.Popen(
+        ["/bin/sh", "-c", shell_cmd, "awf-peer", log_path, rc_path, *args],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return proc.pid
+
+
+def process_state(task: dict) -> tuple:
+    """返回 (state, rc)。state in running/done/exited/unknown。"""
+    rc_path = task.get("rc_path")
+    if rc_path and Path(rc_path).is_file():
+        try:
+            rc = int(Path(rc_path).read_text(encoding="utf-8").strip() or "1")
+        except (OSError, ValueError):
+            rc = 1
+        return "exited", rc
+    pid = task.get("pid")
+    if pid:
+        try:
+            os.kill(int(pid), 0)
+            return "running", None
+        except OSError:
+            return "exited", 1
+    return "unknown", None
+
+
+# ---------------------------------------------------------------------------
+# OpenCode adapter
+# ---------------------------------------------------------------------------
+
+def opencode_bin() -> str:
+    return os.environ.get("AWF_OPENCODE_BIN") or shutil.which("opencode") or "opencode"
+
+
+def run_json_command(args: list, cwd: str, timeout: int = 20):
+    try:
+        proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise PeerError(f"找不到命令：{args[0]}")
+    except subprocess.TimeoutExpired:
+        raise PeerError(f"命令超时：{' '.join(args[:3])}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise PeerError(f"命令失败（{proc.returncode}）：{' '.join(args[:4])}：{short_text(detail, 200)}")
+    text = (proc.stdout or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        # 容忍命令在 JSON 前打印少量提示行
+        for index, char in enumerate(text):
+            if char in "[{":
+                try:
+                    return json.loads(text[index:])
+                except ValueError:
+                    break
+        raise PeerError(f"无法解析 JSON 输出：{short_text(text, 200)}")
+
+
+def opencode_active_ids(project: str) -> set:
+    try:
+        raw = run_json_command([opencode_bin(), "api", "get", "/api/session/active"], project, timeout=10)
+    except PeerError:
+        return set()
+    data = raw.get("data") if isinstance(raw, dict) else raw
+    if isinstance(data, dict):
+        return set(str(key) for key in data.keys())
+    if isinstance(data, list):
+        result = set()
+        for item in data:
+            if isinstance(item, dict) and item.get("id"):
+                result.add(str(item["id"]))
+            elif isinstance(item, str):
+                result.add(item)
+        return result
+    return set()
+
+
+def opencode_messages(project: str, session_id: str, last: int = 5) -> list:
+    fetch = max(1, last) * 20
+    fetch = min(300, max(100, fetch))
+    query = "/api/session/%s/message?limit=%d&order=desc" % (urllib.parse.quote(session_id, safe=""), fetch)
+    raw = run_json_command([opencode_bin(), "api", "get", query], project, timeout=20)
+    data = raw.get("data") if isinstance(raw, dict) else raw
+    if not isinstance(data, list):
+        return []
+    messages = []
+    for item in reversed(data):
+        if not isinstance(item, dict):
+            continue
+        role_raw = str(item.get("role") or item.get("type") or "")
+        if "assistant" in role_raw:
+            role = "assistant"
+        elif "user" in role_raw:
+            role = "user"
+        else:
+            role = role_raw or "message"
+        texts = []
+        content = item.get("content")
+        if content is None:
+            content = item.get("parts")
+        for part in content or []:
+            if not isinstance(part, dict):
+                continue
+            text = part.get("text")
+            if text and part.get("type") in ("text", "output_text", "input_text"):
+                texts.append(str(text))
+        text = "\n".join(texts).strip()
+        if not text:
+            continue
+        messages.append({
+            "role": role,
+            "text": text,
+            "time": (item.get("time") or {}).get("created") if isinstance(item.get("time"), dict) else None,
+            "id": item.get("id"),
+        })
+    return messages[-last:]
+
+
+def opencode_list(project: str, limit: int) -> list:
+    raw = run_json_command(
+        [opencode_bin(), "session", "list", "--format", "json"], project, timeout=20,
+    )
+    rows = raw if isinstance(raw, list) else (raw.get("data") if isinstance(raw, dict) else [])
+    if not isinstance(rows, list):
+        return []
+    active = opencode_active_ids(project)
+    sessions = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        directory = row.get("directory") or project
+        if not path_in_project(directory, project):
+            continue
+        sid = str(row["id"])
+        sessions.append({
+            "client": "opencode",
+            "session_id": sid,
+            "title": row.get("title") or "(untitled)",
+            "status": "running" if sid in active else "idle",
+            "updated_at": row.get("updated") or 0,
+            "directory": directory,
+        })
+    sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    return sessions[:limit]
+
+
+def opencode_send(task: dict, message: str) -> None:
+    project = task["project"]
+    sid = task["session_id"]
+    baseline = ""
+    try:
+        baseline_msgs = opencode_messages(project, sid, 1)
+        baseline = baseline_msgs[-1]["text"] if baseline_msgs else ""
+    except PeerError:
+        baseline = ""
+    log_path = str(state_home() / "logs" / (task["task_id"] + ".log"))
+    rc_path = str(state_home() / "logs" / (task["task_id"] + ".rc"))
+    args = [opencode_bin(), "run", "--session", sid, message]
+    pid = spawn_tracked(args, project, log_path, rc_path)
+    task.update({
+        "pid": pid,
+        "log_path": log_path,
+        "rc_path": rc_path,
+        "baseline": {"last_assistant": baseline},
+        "status": "running",
+    })
+
+
+def opencode_finalize(task: dict) -> None:
+    project = task["project"]
+    sid = task["session_id"]
+    state, rc = process_state(task)
+    if state == "running":
+        task["status"] = "running"
+        return
+    if rc == 0:
+        result = ""
+        try:
+            messages = opencode_messages(project, sid, 10)
+            assistants = [m for m in messages if m.get("role") == "assistant" and m.get("text")]
+            if assistants:
+                result = assistants[-1]["text"]
+        except PeerError as error:
+            task["error"] = str(error)
+        if not result:
+            tail = read_log_tail(task.get("log_path"))
+            if tail:
+                result = tail
+        task["result"] = result
+        task["status"] = "done" if result or not task.get("error") else "error"
+    else:
+        tail = read_log_tail(task.get("log_path")) or f"进程退出码 {rc}"
+        task["error"] = f"OpenCode 执行失败（退出码 {rc}）：{short_text(tail, 1000)}"
+        task["status"] = "error"
+
+
+# ---------------------------------------------------------------------------
+# DSH adapter（复用 GUI Web RPC + 凭证自签逻辑）
+# ---------------------------------------------------------------------------
+
+def cookie_candidates() -> list:
+    home = Path.home()
+    values = [
+        os.environ.get("DSH_COOKIE_DB"),
+        str(home / "Library/Application Support/@deepseek-ai/dsh-desktop/Cookies"),
+        str(home / ".config/@deepseek-ai/dsh-desktop/Cookies"),
+        str(home / ".config/dsh-desktop/Cookies"),
+    ]
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        values.append(str(Path(appdata) / "@deepseek-ai/dsh-desktop/Cookies"))
+    return [Path(v) for v in values if v and Path(v).is_file()]
+
+
+def _credentials_secret() -> str:
+    home = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
+    paths = []
+    if os.environ.get("DSH_CREDENTIALS"):
+        paths.append(Path(os.environ["DSH_CREDENTIALS"]))
+    paths.extend([home / ".credentials.yaml", Path.home() / ".dsh" / ".credentials.yaml"])
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        in_record = False
+        base_indent = 0
+        for line in lines:
+            match = re.match(r"^(\s*)client-connection/browser-session:\s*$", line)
+            if match:
+                in_record = True
+                base_indent = len(match.group(1))
+                continue
+            if not in_record:
+                continue
+            if line.strip() and (len(line) - len(line.lstrip())) <= base_indent:
+                break
+            secret = re.match(r"^\s+secret:\s*(\S+)\s*$", line)
+            if secret:
+                return secret.group(1)
+    return ""
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def mint_auth_cookie(authority: str) -> str:
+    secret_b64 = _credentials_secret()
+    if not secret_b64:
+        return ""
+    try:
+        secret = base64.urlsafe_b64decode(secret_b64 + "=" * (-len(secret_b64) % 4))
+    except (ValueError, TypeError):
+        return ""
+    if len(secret) < 32:
+        return ""
+    now = int(time.time() * 1000)
+    body = _b64url(
+        json.dumps(
+            {
+                "version": 1,
+                "authority": authority,
+                "issuedAt": now,
+                "expiresAt": now + 7 * 86400000,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    signature = _b64url(hmac.new(secret, body.encode("ascii"), hashlib.sha256).digest())
+    name = "dsh-auth-" + _b64url(hashlib.sha256(authority.encode("utf-8")).digest())
+    return f"{name}=v1.{body}.{signature}"
+
+
+def read_auth_cookie(authority: str) -> str:
+    databases = cookie_candidates()
+    if not databases:
+        minted = mint_auth_cookie(authority)
+        if minted:
+            return minted
+        raise PeerError("无法读取 DSH 认证 cookie，也无法从 ~/.dsh 凭证库自签；请确认 DSH GUI 正在运行")
+    fd, tmp = tempfile.mkstemp(prefix="awf-peer-cookies-", suffix=".db")
+    os.close(fd)
+    best = None
+    try:
+        shutil.copyfile(databases[0], tmp)
+        os.chmod(tmp, 0o600)
+        con = sqlite3.connect(tmp)
+        rows = con.execute(
+            "select name, value, expires_utc from cookies where host_key in ('127.0.0.1', 'localhost')"
+        ).fetchall()
+        con.close()
+        now = time.time() + 11644473600  # Chrome epoch
+        for name, value, expires in rows:
+            parts = str(value or "").split(".")
+            if len(parts) < 3:
+                continue
+            payload = parts[1] + "=" * (-len(parts[1]) % 4)
+            try:
+                data = json.loads(base64.urlsafe_b64decode(payload))
+            except Exception:
+                continue
+            if data.get("authority") != authority:
+                continue
+            if expires and (expires / 1e6) <= now:
+                continue
+            issued = data.get("issuedAt", 0)
+            if best is None or issued > best[0]:
+                best = (issued, name, value)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    if best is None:
+        minted = mint_auth_cookie(authority)
+        if minted:
+            return minted
+        raise PeerError(f"没有 {authority} 的有效 DSH GUI 认证 cookie")
+    return f"{best[1]}={best[2]}"
+
+
+class DshApi:
+    def __init__(self, base: str):
+        self.base = base.rstrip("/")
+        parsed = urllib.parse.urlparse(self.base)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise PeerError(f"无效的 DSH Web URL：{base}")
+        self.authority = parsed.netloc
+        self.cookie = read_auth_cookie(self.authority)
+        self._minted = False
+
+    def rpc(self, endpoint: str, args: dict, timeout: int = 60):
+        body = json.dumps({
+            "type": "client-request",
+            "rpcId": str(uuid.uuid4()),
+            "method": endpoint,
+            "payload": {"args": args},
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.base}/api/{endpoint}",
+            data=body,
+            method="POST",
+            headers={
+                "content-type": "application/json",
+                "Origin": self.base,
+                "Cookie": self.cookie,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code == 401 and not self._minted:
+                minted = mint_auth_cookie(self.authority)
+                if minted:
+                    self.cookie = minted
+                    self._minted = True
+                    return self.rpc(endpoint, args, timeout=timeout)
+                raise PeerError("DSH Web 认证失效")
+            if error.code == 404:
+                raise PeerError(f"DSH Web 不支持端点 {endpoint}")
+            raise PeerError(f"DSH Web HTTP {error.code}：{endpoint}")
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            raise PeerError(f"连不上 DSH GUI（{self.base}）：{error}")
+        result = data.get("result") or {}
+        if not result.get("ok"):
+            raise PeerError(f"{endpoint} 失败：{short_text(json.dumps(result.get('error'), ensure_ascii=False), 300)}")
+        return result.get("value")
+
+    def sessions(self) -> list:
+        value = self.rpc("session/list", {"_request": {}}, timeout=30)
+        items = (value or {}).get("items") if isinstance(value, dict) else []
+        return items if isinstance(items, list) else []
+
+    def page(self, session_id: str, through_seq: int, max_messages: int = 300) -> list:
+        value = self.rpc(
+            "session/page",
+            {
+                "request": {
+                    "address": {"kind": "session", "sessionId": session_id},
+                    "throughSeq": through_seq,
+                    "maxMessages": max_messages,
+                }
+            },
+            timeout=30,
+        )
+        records = (value or {}).get("records") if isinstance(value, dict) else []
+        return records if isinstance(records, list) else []
+
+    def prompt(self, session_id: str, text: str, request_id: str) -> None:
+        self.rpc(
+            "session/prompt",
+            {
+                "request": {
+                    "requestId": request_id,
+                    "sessionId": session_id,
+                    "mode": "queue",
+                    "content": [{"type": "text", "text": text}],
+                    "clientTimeZone": "Asia/Shanghai",
+                }
+            },
+            timeout=30,
+        )
+
+
+def discover_dsh_ports() -> list:
+    urls = []
+    if os.environ.get("DSH_WEB_URL"):
+        urls.append(os.environ["DSH_WEB_URL"].rstrip("/"))
+    cached = load_config().get("dsh_url")
+    if cached:
+        urls.append(str(cached).rstrip("/"))
+    lsof = shutil.which("lsof")
+    if lsof:
+        try:
+            proc = subprocess.run(
+                [lsof, "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, timeout=5,
+            )
+            for line in (proc.stdout or "").splitlines()[1:]:
+                cols = line.split()
+                if len(cols) < 9:
+                    continue
+                command = cols[0]
+                name = cols[-2] if "(LISTEN)" in line else cols[-1]
+                if "DeepSeek" not in command and "dsh" not in command.lower():
+                    continue
+                match = re.search(r":(\d+)$", name)
+                if match:
+                    urls.append("http://127.0.0.1:" + match.group(1))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    urls.append("http://127.0.0.1:51439")
+    seen = []
+    for url in urls:
+        if url and url not in seen:
+            seen.append(url)
+    return seen
+
+
+_DSH_CACHE = None
+
+
+def dsh_connect() -> tuple:
+    global _DSH_CACHE
+    if _DSH_CACHE is not None:
+        return _DSH_CACHE
+    errors = []
+    for url in discover_dsh_ports():
+        try:
+            api = DshApi(url)
+            rows = api.sessions()
+            config = load_config()
+            if config.get("dsh_url") != url:
+                config["dsh_url"] = url
+                save_config(config)
+            _DSH_CACHE = (api, rows)
+            return _DSH_CACHE
+        except PeerError as error:
+            errors.append(f"{url}: {error}")
+    raise PeerError("连不上 DSH GUI（" + "；".join(errors[-3:]) + "）")
+
+
+def dsh_projections(row: dict) -> dict:
+    projections = row.get("projections")
+    if isinstance(projections, dict):
+        values = projections.get("values")
+        if isinstance(values, dict):
+            return values
+    return {}
+
+
+def dsh_title(row: dict) -> str:
+    values = dsh_projections(row)
+    for candidate in (
+        values.get("title"),
+        (values.get("sessionListMetadata") or {}).get("title") if isinstance(values.get("sessionListMetadata"), dict) else None,
+        row.get("title"),
+    ):
+        if candidate:
+            return str(candidate)
+    return "(untitled)"
+
+
+def dsh_cwd(row: dict) -> str:
+    values = dsh_projections(row)
+    return str(row.get("cwd") or values.get("workingDirectory") or values.get("cwd") or "")
+
+
+def dsh_list(project: str, limit: int) -> list:
+    api, rows = dsh_connect()
+    sessions = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("sessionId"):
+            continue
+        if not path_in_project(dsh_cwd(row), project):
+            continue
+        sessions.append({
+            "client": "dsh",
+            "session_id": str(row["sessionId"]),
+            "title": dsh_title(row),
+            "status": "running" if row.get("running") else "idle",
+            "updated_at": row.get("updatedAt") or 0,
+            "directory": dsh_cwd(row),
+            "_row": row,
+        })
+    sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    return sessions[:limit]
+
+
+def dsh_text(data: dict) -> str:
+    if not isinstance(data, dict):
+        return ""
+    content = data.get("content")
+    if content is None and isinstance(data.get("message"), dict):
+        content = data["message"].get("content")
+    parts = []
+    for part in content or []:
+        if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+            parts.append(str(part["text"]))
+    return "\n".join(parts).strip()
+
+
+def dsh_messages(project: str, session_id: str, last: int = 5) -> list:
+    api, rows = dsh_connect()
+    row = None
+    for candidate in rows:
+        if isinstance(candidate, dict) and str(candidate.get("sessionId")) == session_id:
+            row = candidate
+            break
+    if row is None:
+        raise PeerError(f"DSH 找不到会话：{session_id}")
+    projections = row.get("projections") or {}
+    through = projections.get("asOfSeq") if isinstance(projections, dict) else None
+    if not isinstance(through, int):
+        return []
+    records = api.page(session_id, through)
+    messages = []
+    for record in records:
+        event = record.get("event") if isinstance(record, dict) else None
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("type") or "")
+        if event_type == "user/message":
+            role = "user"
+        elif event_type == "assistant/message":
+            role = "assistant"
+        else:
+            continue
+        text = dsh_text(event.get("data") or {})
+        if not text:
+            continue
+        messages.append({
+            "role": role,
+            "text": text,
+            "time": record.get("time") or record.get("timestamp"),
+        })
+    return messages[-last:]
+
+
+def dsh_send(task: dict, message: str) -> None:
+    project = task["project"]
+    sid = task["session_id"]
+    api, rows = dsh_connect()
+    row = None
+    for candidate in rows:
+        if isinstance(candidate, dict) and str(candidate.get("sessionId")) == sid:
+            row = candidate
+            break
+    if row is None:
+        raise PeerError(f"DSH 找不到会话：{sid}")
+    if not path_in_project(dsh_cwd(row), project):
+        raise PeerError(f"DSH 会话 {sid} 不属于项目 {project}")
+    projections = row.get("projections") or {}
+    baseline_seq = projections.get("asOfSeq") if isinstance(projections, dict) else 0
+    baseline_msgs = []
+    if isinstance(baseline_seq, int):
+        records = api.page(sid, baseline_seq)
+        for record in records:
+            event = record.get("event") if isinstance(record, dict) else None
+            if isinstance(event, dict) and event.get("type") == "assistant/message":
+                text = dsh_text(event.get("data") or {})
+                if text:
+                    baseline_msgs.append(text)
+    baseline_assistant = baseline_msgs[-1] if baseline_msgs else ""
+    baseline_users = []
+    if isinstance(baseline_seq, int):
+        for record in api.page(sid, baseline_seq):
+            event = record.get("event") if isinstance(record, dict) else None
+            if isinstance(event, dict) and event.get("type") == "user/message":
+                text = dsh_text(event.get("data") or {})
+                if text:
+                    baseline_users.append(text)
+    prompt_ms = now_ms()
+    api.prompt(sid, message, "awf-peer-" + task["task_id"])
+    task.update({
+        "status": "running",
+        "baseline": {
+            "seq": baseline_seq if isinstance(baseline_seq, int) else 0,
+            "last_assistant": baseline_assistant,
+            "last_user": baseline_users[-1] if baseline_users else "",
+            "prompt_ms": prompt_ms,
+            "updated_at": row.get("updatedAt") or 0,
+        },
+    })
+
+
+def dsh_wait(task: dict, deadline: float) -> tuple:
+    api, _ = dsh_connect()
+    sid = task["session_id"]
+    baseline = task.get("baseline") or {}
+    baseline_seq = baseline.get("seq") or 0
+    baseline_assistant = baseline.get("last_assistant") or ""
+    baseline_user = baseline.get("last_user") or ""
+    prompt_ms = baseline.get("prompt_ms") or task.get("created_at") or 0
+    prompt_text = str(task.get("message") or "").strip()
+    wait_start = time.time()
+    started = False
+    while time.time() < deadline:
+        rows = api.sessions()
+        row = None
+        for candidate in rows:
+            if isinstance(candidate, dict) and str(candidate.get("sessionId")) == sid:
+                row = candidate
+                break
+        if row is None:
+            return "error", "DSH 会话消失或被归档"
+        running = bool(row.get("running"))
+        projections = row.get("projections") or {}
+        seq = projections.get("asOfSeq") if isinstance(projections, dict) else 0
+        if running:
+            started = True
+        else:
+            progressed = started or (isinstance(seq, int) and seq > baseline_seq) or (row.get("updatedAt") or 0) >= prompt_ms - 1500
+            if progressed:
+                messages = dsh_messages(task["project"], sid, 30)
+                # 找到本轮派发的 user 消息，再取它之后的 assistant 文本；
+                # 避免会话原本 busy 时把上一轮的 assistant 回复误当成本轮结果。
+                prompt_index = -1
+                for index, message in enumerate(messages):
+                    if message.get("role") != "user":
+                        continue
+                    text = str(message.get("text") or "").strip()
+                    if not text or text == baseline_user:
+                        continue
+                    if prompt_text and (prompt_text in text or text in prompt_text):
+                        prompt_index = index
+                    elif not prompt_text:
+                        prompt_index = index
+                if prompt_index >= 0:
+                    assistants = [
+                        m["text"] for m in messages[prompt_index + 1:]
+                        if m.get("role") == "assistant" and m.get("text") and m["text"] != baseline_assistant
+                    ]
+                    if assistants:
+                        task["result"] = assistants[-1]
+                        task["status"] = "done"
+                        return "done", assistants[-1]
+                if not running and isinstance(seq, int) and seq > baseline_seq and prompt_index >= 0:
+                    return "error", "DSH 回合结束但未读到 assistant 输出"
+        time.sleep(1.0)
+    task["status"] = "timeout"
+    return "timeout", f"等待超时（{int(time.time() - wait_start)}s）：任务已送达，可在 DSH GUI 查看或稍后重试 status"
+
+
+# ---------------------------------------------------------------------------
+# Codex adapter
+# ---------------------------------------------------------------------------
+
+def codex_bin() -> str:
+    return os.environ.get("AWF_CODEX_BIN") or shutil.which("codex") or "codex"
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+
+def codex_rollouts() -> list:
+    root = codex_home() / "sessions"
+    if not root.is_dir():
+        return []
+    files = list(root.glob("**/*.jsonl"))
+    files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    return files
+
+
+def read_json_line(path: Path, max_bytes: Optional[int] = None) -> Optional[dict]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            line = fh.readline()
+    except OSError:
+        return None
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def codex_meta(path: Path) -> Optional[dict]:
+    data = read_json_line(path)
+    if not data or data.get("type") != "session_meta":
+        return None
+    payload = data.get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+def codex_title(path: Path, session_id: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for _ in range(400):
+                line = fh.readline()
+                if not line:
+                    break
+                if len(line) > 800000:
+                    break
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if data.get("type") != "response_item":
+                    continue
+                payload = data.get("payload") or {}
+                if payload.get("type") != "message" or payload.get("role") != "user":
+                    continue
+                texts = []
+                for part in payload.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") in ("input_text", "text") and part.get("text"):
+                        texts.append(str(part["text"]))
+                text = "\n".join(texts).strip()
+                if not text or text.startswith("<"):
+                    continue
+                if text.startswith("# AGENTS.md") or "instructions for /" in text[:120]:
+                    continue
+                if text.startswith("<environment_context>") or text.startswith("<skills_instructions>"):
+                    continue
+                return short_text(text, 60)
+    except OSError:
+        pass
+    return "(codex) " + session_id[:8]
+
+
+def codex_tail_events(path: Path, max_bytes: int = 262144) -> list:
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as fh:
+            start = max(0, size - max_bytes)
+            fh.seek(start)
+            data = fh.read()
+    except OSError:
+        return []
+    text = data.decode("utf-8", errors="ignore")
+    lines = text.splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
+    events = []
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    return events
+
+
+def codex_status(path: Path) -> str:
+    events = codex_tail_events(path)
+    for event in reversed(events):
+        if event.get("type") == "event_msg":
+            payload = event.get("payload") or {}
+            kind = payload.get("type")
+            if kind in ("task_started", "item_started", "turn_started"):
+                return "running"
+            if kind in ("task_complete", "turn_aborted", "error"):
+                return "idle" if kind != "error" else "error"
+        if event.get("type") == "response_item":
+            # 最近的响应项还在持续写入时，保守判为 running 由 task_complete 收尾
+            continue
+    return "idle"
+
+
+def codex_list(project: str, limit: int) -> list:
+    sessions = []
+    for path in codex_rollouts():
+        meta = codex_meta(path)
+        if not meta:
+            continue
+        cwd = meta.get("cwd") or ""
+        roots = meta.get("runtime_workspace_roots") or []
+        matched = path_in_project(cwd, project) or any(path_in_project(str(root), project) for root in roots)
+        if not matched:
+            continue
+        sid = str(meta.get("session_id") or meta.get("id") or "")
+        if not sid:
+            continue
+        sessions.append({
+            "client": "codex",
+            "session_id": sid,
+            "title": codex_title(path, sid),
+            "status": codex_status(path),
+            "updated_at": int(path.stat().st_mtime * 1000),
+            "directory": cwd,
+            "_path": str(path),
+        })
+        if len(sessions) >= limit:
+            break
+    sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    return sessions[:limit]
+
+
+def codex_session_path(session_id: str) -> Path:
+    root = codex_home() / "sessions"
+    direct = list(root.glob("**/*%s*.jsonl" % session_id)) if root.is_dir() else []
+    if direct:
+        return direct[0]
+    for path in codex_rollouts():
+        meta = codex_meta(path)
+        if meta and str(meta.get("session_id") or meta.get("id")) == session_id:
+            return path
+    raise PeerError(f"找不到 Codex 会话文件：{session_id}")
+
+
+def codex_messages_from_path(path: Path, last: int = 5) -> list:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    # 从尾部读取足够覆盖最近消息的片段；极大文件也只需解析最后几 MB
+    read_size = min(size, 4 * 1024 * 1024)
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - read_size))
+            data = fh.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", errors="ignore").splitlines()
+    if read_size < size and lines:
+        lines = lines[1:]
+    messages = []
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") != "response_item":
+            continue
+        payload = event.get("payload") or {}
+        if payload.get("type") != "message":
+            continue
+        role = str(payload.get("role") or "")
+        if role not in ("user", "assistant"):
+            continue
+        texts = []
+        for part in payload.get("content") or []:
+            if isinstance(part, dict) and part.get("type") in ("input_text", "output_text", "text") and part.get("text"):
+                texts.append(str(part["text"]))
+        text = "\n".join(texts).strip()
+        if not text:
+            continue
+        messages.append({"role": role, "text": text, "time": event.get("timestamp")})
+    return messages[-last:]
+
+
+def codex_messages(session_id: str, last: int = 5) -> list:
+    return codex_messages_from_path(codex_session_path(session_id), last)
+
+
+def codex_send(task: dict, message: str) -> None:
+    project = task["project"]
+    sid = task["session_id"]
+    path = codex_session_path(sid)
+    baseline_msgs = codex_messages_from_path(path, 20)
+    assistant_vals = [m["text"] for m in baseline_msgs if m.get("role") == "assistant"]
+    baseline = assistant_vals[-1] if assistant_vals else ""
+    log_path = str(state_home() / "logs" / (task["task_id"] + ".log"))
+    rc_path = str(state_home() / "logs" / (task["task_id"] + ".rc"))
+    result_path = str(state_home() / "logs" / (task["task_id"] + ".result"))
+    args = [
+        codex_bin(), "exec", "resume", "--json", "--all",
+        "-o", result_path, sid, message,
+    ]
+    pid = spawn_tracked(args, project, log_path, rc_path)
+    task.update({
+        "pid": pid,
+        "log_path": log_path,
+        "rc_path": rc_path,
+        "result_path": result_path,
+        "baseline": {"last_assistant": baseline, "rollout": str(path)},
+        "status": "running",
+    })
+
+
+def codex_finalize(task: dict) -> None:
+    state, rc = process_state(task)
+    if state == "running":
+        task["status"] = "running"
+        return
+    if rc == 0:
+        result = ""
+        result_path = task.get("result_path")
+        if result_path and Path(result_path).is_file():
+            try:
+                result = Path(result_path).read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                result = ""
+        if not result:
+            try:
+                messages = codex_messages(task["session_id"], 20)
+                assistants = [m["text"] for m in messages if m.get("role") == "assistant" and m.get("text")]
+                if assistants:
+                    result = assistants[-1]
+            except PeerError as error:
+                task["error"] = str(error)
+        if not result:
+            result = read_log_tail(task.get("log_path"))
+        task["result"] = result
+        task["status"] = "done" if result or not task.get("error") else "error"
+    else:
+        tail = read_log_tail(task.get("log_path")) or f"进程退出码 {rc}"
+        task["error"] = f"Codex 执行失败（退出码 {rc}）：{short_text(tail, 1000)}"
+        task["status"] = "error"
+
+
+# ---------------------------------------------------------------------------
+# 统一任务操作
+# ---------------------------------------------------------------------------
+
+def dispatch(client: str, session_id: str, project: str, message: str) -> dict:
+    task = {
+        "task_id": new_task_id(),
+        "client": client,
+        "session_id": session_id,
+        "project": project,
+        "message": message,
+        "status": "starting",
+        "created_at": now_ms(),
+        "updated_at": now_ms(),
+        "result": None,
+        "error": None,
+    }
+    if client == "opencode":
+        opencode_send(task, message)
+    elif client == "codex":
+        codex_send(task, message)
+    elif client == "dsh":
+        dsh_send(task, message)
+    else:
+        raise PeerError(f"不支持的客户端：{client}")
+    save_task(task)
+    return task
+
+
+def refresh_task(task: dict) -> dict:
+    if task.get("status") in ("done", "error", "timeout"):
+        return task
+    if task.get("client") == "opencode":
+        opencode_finalize(task)
+    elif task.get("client") == "codex":
+        codex_finalize(task)
+    save_task(task)
+    return task
+
+
+def wait_task(task: dict, timeout: int) -> tuple:
+    deadline = time.time() + max(0, timeout)
+    if task.get("client") == "dsh":
+        status, detail = dsh_wait(task, deadline)
+        if status == "done":
+            save_task(task)
+            return "done", task.get("result") or detail
+        if status == "timeout":
+            task["status"] = "timeout"
+            save_task(task)
+            return "timeout", detail
+        task["status"] = "error"
+        task["error"] = detail
+        save_task(task)
+        return "error", detail
+    while True:
+        refresh_task(task)
+        if task.get("status") == "done":
+            return "done", task.get("result") or ""
+        if task.get("status") == "error":
+            return "error", task.get("error") or "执行失败"
+        if time.time() >= deadline:
+            task["status"] = "timeout" if task.get("status") == "running" else task.get("status") or "timeout"
+            save_task(task)
+            return "timeout", f"等待超时（{timeout}s）：任务已派发，可稍后用 `awf-peer wait {task['task_id']}` 取结果"
+        time.sleep(0.5)
+
+
+def task_view(task: dict) -> dict:
+    view = {key: value for key, value in task.items() if key not in ("baseline", "pid", "log_path", "rc_path", "result_path")}
+    view["updated"] = iso_time(task.get("updated_at"))
+    view["created"] = iso_time(task.get("created_at"))
+    view["message_preview"] = short_text(task.get("message"), 80)
+    return view
+
+
+# ---------------------------------------------------------------------------
+# 输出
+# ---------------------------------------------------------------------------
+
+def print_sessions(sessions: list, json_mode: bool) -> None:
+    if json_mode:
+        print(json.dumps(sessions, ensure_ascii=False, indent=2))
+        return
+    if not sessions:
+        print("（没有找到会话）")
+        return
+    print("%-9s %-40s %-8s %-19s %s" % ("CLIENT", "SESSION", "STATUS", "UPDATED", "TITLE"))
+    for item in sessions:
+        print("%-9s %-40s %-8s %-19s %s" % (
+            item["client"],
+            item["session_id"],
+            item.get("status") or "unknown",
+            iso_time(item.get("updated_at")),
+            short_text(item.get("title"), 70),
+        ))
+
+
+def print_messages(messages: list, json_mode: bool) -> None:
+    if json_mode:
+        print(json.dumps(messages, ensure_ascii=False, indent=2))
+        return
+    if not messages:
+        print("（没有读到文本消息）")
+        return
+    for index, message in enumerate(messages):
+        if index:
+            print()
+        print("[%s]" % message.get("role", "message"))
+        print(message.get("text", ""))
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def cmd_list(args) -> int:
+    project = normalize_project(args.project)
+    warnings = []
+    sessions = []
+    targets = CLIENTS if args.client == "all" else (args.client,)
+    for client in targets:
+        try:
+            if client == "opencode":
+                sessions.extend(opencode_list(project, args.limit))
+            elif client == "dsh":
+                sessions.extend(dsh_list(project, args.limit))
+            elif client == "codex":
+                sessions.extend(codex_list(project, args.limit))
+        except PeerError as error:
+            warnings.append(f"{client}: {error}")
+    for warning in warnings:
+        print("warning: " + warning, file=sys.stderr)
+    if not sessions and warnings and len(warnings) == len(targets):
+        return 1
+    sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    sessions = sessions[: args.limit]
+    print_sessions(sessions, args.json)
+    return 0
+
+
+def cmd_read(args) -> int:
+    client, session_id = parse_target(args.target)
+    project = normalize_project(args.project)
+    if client == "opencode":
+        messages = opencode_messages(project, session_id, args.last)
+    elif client == "dsh":
+        messages = dsh_messages(project, session_id, args.last)
+    elif client == "codex":
+        messages = codex_messages(session_id, args.last)
+    else:
+        raise PeerError(f"不支持的客户端：{client}")
+    print_messages(messages, args.json)
+    return 0
+
+
+def cmd_send(args) -> int:
+    client, session_id = parse_target(args.target)
+    project = normalize_project(args.project)
+    message = " ".join(args.message).strip()
+    if message == "-" or not message:
+        message = sys.stdin.read().strip()
+    if not message:
+        raise PeerError("任务内容不能为空（传文本，或用 `-` 从 stdin 读取）")
+    task = dispatch(client, session_id, project, message)
+    if args.wait:
+        status, detail = wait_task(task, args.timeout)
+        if args.json:
+            view = task_view(task)
+            view["result"] = task.get("result") or detail
+            print(json.dumps(view, ensure_ascii=False, indent=2))
+        else:
+            print(f"task: {task['task_id']}  target: {client}:{session_id}  status: {status}")
+            if task.get("result"):
+                print()
+                print(task["result"])
+            elif status != "done":
+                print(detail)
+        return 0 if status == "done" else (2 if status == "timeout" else 1)
+    if args.json:
+        print(json.dumps(task_view(task), ensure_ascii=False, indent=2))
+    else:
+        print(f"dispatched: {task['task_id']}")
+        print(f"target: {client}:{session_id}")
+        print(f"status: {task.get('status')}")
+        print(f"wait: awf-peer wait {task['task_id']} --timeout {args.timeout}")
+    return 0
+
+
+def cmd_wait(args) -> int:
+    task = load_task(args.task_id)
+    status, detail = wait_task(task, args.timeout)
+    if args.json:
+        view = task_view(task)
+        print(json.dumps(view, ensure_ascii=False, indent=2))
+    else:
+        print(f"task: {task['task_id']}  target: {task['client']}:{task['session_id']}  status: {status}")
+        if task.get("result"):
+            print()
+            print(task["result"])
+        elif status != "done":
+            print(detail)
+    return 0 if status == "done" else (2 if status == "timeout" else 1)
+
+
+def cmd_status(args) -> int:
+    if args.task_id:
+        task = refresh_task(load_task(args.task_id))
+        view = task_view(task)
+        if args.json:
+            print(json.dumps(view, ensure_ascii=False, indent=2))
+        else:
+            print(f"task: {view['task_id']}")
+            print(f"target: {view['client']}:{view['session_id']}")
+            print(f"status: {view['status']}")
+            print(f"project: {view['project']}")
+            print(f"updated: {view.get('updated')}")
+            if view.get("error"):
+                print(f"error: {view['error']}")
+            if view.get("result"):
+                print()
+                print(short_text(view["result"], 1000))
+        return 0 if view.get("status") in ("done", "running", "starting", "timeout") else 1
+    tasks = all_tasks()[: args.limit]
+    if args.json:
+        print(json.dumps([task_view(task) for task in tasks], ensure_ascii=False, indent=2))
+        return 0
+    if not tasks:
+        print("（还没有派发任务）")
+        return 0
+    print("%-24s %-9s %-40s %-8s %-19s %s" % ("TASK", "CLIENT", "SESSION", "STATUS", "UPDATED", "PROMPT"))
+    for task in tasks:
+        print("%-24s %-9s %-40s %-8s %-19s %s" % (
+            task["task_id"],
+            task.get("client"),
+            task.get("session_id"),
+            task.get("status"),
+            iso_time(task.get("updated_at")),
+            short_text(task.get("message"), 50),
+        ))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="awf-peer",
+        description="轻量跨客户端会话派发：直接向 OpenCode / DSH / Codex 已有会话发任务并取结果。",
+    )
+    parser.add_argument("--version", action="version", version="awf-peer " + VERSION)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_list = sub.add_parser("list", help="列出当前项目的客户端会话")
+    p_list.add_argument("--project", help="项目目录（默认当前目录/git 根）")
+    p_list.add_argument("--client", choices=("all",) + CLIENTS, default="all")
+    p_list.add_argument("--limit", type=int, default=20)
+    p_list.add_argument("--json", action="store_true")
+    p_list.set_defaults(func=cmd_list)
+
+    p_send = sub.add_parser("send", help="向已有会话派发任务（默认异步，--wait 同步取结果）")
+    p_send.add_argument("target", help="<client>:<session_id>")
+    p_send.add_argument("message", nargs="*", help="任务内容；传 - 从 stdin 读取")
+    p_send.add_argument("--project", help="项目目录（默认当前目录/git 根）")
+    p_send.add_argument("--wait", action="store_true", help="等待任务完成并输出结果")
+    p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
+    p_send.add_argument("--json", action="store_true")
+    p_send.set_defaults(func=cmd_send)
+
+    p_wait = sub.add_parser("wait", help="等待已派发任务完成并取结果")
+    p_wait.add_argument("task_id")
+    p_wait.add_argument("--timeout", type=int, default=600)
+    p_wait.add_argument("--json", action="store_true")
+    p_wait.set_defaults(func=cmd_wait)
+
+    p_read = sub.add_parser("read", help="读取会话最近的消息")
+    p_read.add_argument("target", help="<client>:<session_id>")
+    p_read.add_argument("--project", help="项目目录（默认当前目录/git 根）")
+    p_read.add_argument("--last", type=int, default=5)
+    p_read.add_argument("--json", action="store_true")
+    p_read.set_defaults(func=cmd_read)
+
+    p_status = sub.add_parser("status", help="查看派发任务状态")
+    p_status.add_argument("task_id", nargs="?")
+    p_status.add_argument("--limit", type=int, default=20)
+    p_status.add_argument("--json", action="store_true")
+    p_status.set_defaults(func=cmd_status)
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except PeerError as error:
+        print("awf-peer: " + str(error), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("awf-peer: 已中断", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
