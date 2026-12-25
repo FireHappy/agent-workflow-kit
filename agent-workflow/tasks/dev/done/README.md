@@ -164,6 +164,5 @@
 | DEV-264 | P1 | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） | 2026-12-26 |
 | DEV-265 | P1 | 复核者由实现 Worker 自选独立子 agent（Manager 只验收）· 技能/模板/契约固化 + 复核记录写复核者与 baseline | 2026-12-26 |
 | DEV-266 | P1 | awf-peer 等待超时语义修复（agent-manager DEV-016） | 2026-12-26 |
-| DEV-267 | P1 | 回执 / 通知降噪聚合：Manager 收件箱只收可行动项（agent-manager DEV-014 补充） | 2026-12-26 |
 | PURGE-20261108 | P1 | DSH 会话文件清理工具（外部移除，可恢复优先） | 2026-11-08 |
 | SESSION-20261108 | P1 | 给 awf-dispatch 增加「任务完成后物理删除会话」支持（含宿主能力排查 + --session 锁定） | 2026-11-08 |
