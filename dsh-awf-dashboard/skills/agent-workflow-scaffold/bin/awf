@@ -210,6 +210,20 @@ awf — agent workflow framework
       CHANGELOG、跑校验并归档；
       只打印下一步 git 命令，不自动 commit/tag/push。
 
+  awf review-baseline [<ID>] [--sha <commit>] [--json]
+      进入 review 前冻结评审基线：要求工作区干净，写任务字段 `评审基线` = SHA。
+      awf check 对状态=review 的任务校验该 SHA（可解析、HEAD 祖先、工作区干净、
+      基线后仅账本改动）。reviewer 只读该 SHA；修复后用新基线做 old→new delta 复审。
+
+  awf merge <branch> [--task ID] [--worktree PATH] [--gate "命令"] [--wait 秒] [--json]
+      串行合入：merge 锁（git common dir lease）→ rebase → ff merge → 主分支复跑 gate
+      （默认任务 验证 字段 / check_workflow.sh + smoke）→ 清理 worktree 与分支；
+      gate 失败自动回滚。只本地，不 push。另有 awf merge-lock acquire|status|release|renew。
+
+  awf overview [--json] [--no-peer]
+      一屏总览：任务（current/review/blocked/待拍板）、各客户端 running/idle + ctx%、
+      [awf] 池用量、worktree / 未合并分支、超时 / 待回执。
+
   awf upgrade [目录] [--dry-run] [--force]
       升级已有项目的 agent-workflow 框架到当前 kit 版本（一等操作）：
       复制骨架文件（templates/AGENTS.md.tmpl、
@@ -1832,6 +1846,13 @@ agent-workflow/tasks/docs/done/README.md
   fi
   printf '%s\n' "$out" | grep -v '^$' || true
 
+  # DEV-264：评审冻结基线门禁（基线字段 / 脏工作区 / 基线后可执行改动）
+  out="$(check_review_gate || true)"
+  if printf '%s' "$out" | grep -q 'FAIL'; then
+    fails=$((fails + $(printf '%s\n' "$out" | grep -c '^FAIL' || true)))
+  fi
+  printf '%s\n' "$out" | grep -v '^$' || true
+
   # DEV-246：统一任务入口与技能生命周期元数据
   out="$(check_route_records || true)"
   if printf '%s' "$out" | grep -q 'FAIL'; then
@@ -3062,6 +3083,9 @@ cmd_verify() {
   say ""
   say "校验结果：${verdict}（exit=${rc}）"
   say "记录：$f"
+  if [ "$rc" -eq 0 ] && [ "$verdict" = "PASS" ]; then
+    say "提示：改 review 前先 commit 并 awf review-baseline ${id} 冻结评审基线（reviewer 只读该 SHA）"
+  fi
   [ "$rc" -eq 0 ] || say "下一步：修复后重跑 awf verify ${id}；review 前必须有 PASS 记录"
   return "$rc"
 }
@@ -3359,6 +3383,841 @@ cmd_validate() {
   return 1
 }
 
+# ---------------------------------------------------------------- 评审冻结基线（DEV-264 评审冻结快照）
+
+review_baseline_usage() {
+  cat <<'EOF'
+用法：awf review-baseline [<任务ID>] [--sha <commit>] [--json]
+
+进入 review 前把当前 HEAD 冻结为评审基线，写入任务字段表 `| 评审基线 | <sha> |`：
+  - 要求工作区完全干净（先 commit；WIP commit 可以）；
+  - 默认取 HEAD；--sha 可指定 commit（复审 old→new delta 时记录新基线）；
+  - 记录后请 commit 账本（仅 agent-workflow/ 改动），再进入 review。
+awf check 对状态=review 的任务强制校验：基线字段存在、SHA 可解析、是 HEAD 祖先、
+工作区无未提交改动、基线之后只允许 agent-workflow/ 账本改动。
+EOF
+}
+
+cmd_review_baseline() {
+  local id="" sha="" json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sha) [ $# -ge 2 ] || die "--sha 缺少值"; sha="$2"; shift 2 ;;
+      --sha=*) sha="${1#*=}"; shift ;;
+      --json) json=1; shift ;;
+      -h|--help) review_baseline_usage; return 0 ;;
+      -*) die "未知参数：$1（awf review-baseline --help 看用法）" ;;
+      *) id="$1"; shift ;;
+    esac
+  done
+  local root f
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "awf review-baseline 需要 git 仓库"
+  if [ -z "$id" ]; then
+    local auto
+    auto="$(log_current_task)" || die "存在多个进行中任务，无法推断；请显式指定 ID"
+    [ -n "$auto" ] || die "没有进行中任务可推断；请显式指定 ID"
+    id="$(basename "$auto" .md)"
+  fi
+  printf '%s' "$id" | grep -Eq '^[A-Z]+-[0-9]+$' || die "任务 ID 非法：${id}"
+  f="$(log_find_task "$id")" || die "未找到任务 ${id}"
+  case "$f" in */done/*) die "任务 $id 已归档，不能再记录评审基线" ;; esac
+  local dirty
+  dirty="$(git status --porcelain 2>/dev/null || true)"
+  if [ -n "$dirty" ]; then
+    say "FAIL  工作区不干净：进入 review 前必须先 commit（WIP commit 可）"
+    printf '%s\n' "$dirty" | head -8 | sed 's/^/      /'
+    return 1
+  fi
+  [ -n "$sha" ] || sha="$(git rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$sha" ] || die "无法读取 HEAD（仓库无提交？）"
+  git cat-file -e "${sha}^{commit}" 2>/dev/null || die "不是可解析的 commit：${sha}"
+  sha="$(git rev-parse "${sha}^{commit}")"
+  git merge-base --is-ancestor "$sha" HEAD 2>/dev/null || die "基线 ${sha} 不在当前 HEAD 历史中"
+  local old
+  old="$(task_field "$f" 评审基线)"
+  local tmp="$f.awf-baseline.tmp"
+  SHA="$sha" awfk -F'|' '
+    function trim(s) { gsub(/^[ \t]+/, "", s); gsub(/[ \t]+$/, "", s); return s }
+    BEGIN { intable = 0; inserted = 0; replaced = 0 }
+    {
+      if ($0 ~ /^\|/) {
+        intable = 1
+        if (trim($2) == "评审基线") { print "| 评审基线 | " ENVIRON["SHA"] " |"; replaced = 1; inserted = 1; next }
+        print; next
+      }
+      if (intable && !inserted) { print "| 评审基线 | " ENVIRON["SHA"] " |"; inserted = 1 }
+      if ($0 !~ /^\|/) intable = 0
+      print
+    }
+    END {
+      if (!inserted && !replaced) { print ""; print "| 评审基线 | " ENVIRON["SHA"] " |" }
+    }
+  ' "$f" > "$tmp" || { rm -f "$tmp"; die "写入评审基线失败"; }
+  mv "$tmp" "$f"
+  "$0" log "$id" --note "评审基线 ${sha}${old:+（原基线 ${old}；复审 old→new delta）}" --type review >/dev/null 2>&1 || true
+  if [ "$json" -eq 1 ]; then
+    printf '{"task_id":"%s","baseline":"%s","previous":"%s","dirty":false}\n' "$(json_escape "$id")" "$(json_escape "$sha")" "$(json_escape "$old")"
+    return 0
+  fi
+  say "已记录 ${id} 评审基线：${sha}${old:+（原 ${old}）}"
+  say "下一步：git add -A && git commit（仅账本改动，WIP commit 可）→ awf check → 送独立复核"
+}
+
+# awf check 对状态=review 的 current 任务做冻结快照门禁。
+check_review_gate() {
+  local type f id sha dirty changed rc=0
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  for type in dev debug docs; do
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      [ "$(task_field "$f" 状态)" = "review" ] || continue
+      id="$(task_id "$f")"
+      sha="$(task_field "$f" 评审基线)"
+      if [ -z "$sha" ]; then
+        say "FAIL  $type [$id] 状态=review 但未记录评审基线（reviewer 只读冻结 SHA）"
+        say "      → 修复：先 commit（WIP commit 可），再 awf review-baseline $id 记录基线 SHA"
+        rc=1; continue
+      fi
+      if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+        say "FAIL  $type [$id] 评审基线不是可解析的 commit：$sha"
+        say "      → 修复：awf review-baseline $id 重新记录完整 commit SHA"
+        rc=1; continue
+      fi
+      if ! git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+        say "FAIL  $type [$id] 评审基线 $sha 不在当前 HEAD 历史（换分支/基线丢失后需重记）"
+        say "      → 修复：awf review-baseline $id 在当前分支重新冻结基线"
+        rc=1; continue
+      fi
+      dirty="$(git status --porcelain 2>/dev/null || true)"
+      if [ -n "$dirty" ]; then
+        say "FAIL  $type [$id] 状态=review 但工作区有未提交改动（进入 review 前必须 commit）"
+        printf '%s\n' "$dirty" | head -5 | sed 's/^/      /'
+        say "      → 修复：git add -A && git commit（WIP commit 可），再 awf review-baseline $id"
+        rc=1; continue
+      fi
+      changed="$(git diff --name-only "${sha}..HEAD" 2>/dev/null | grep -v '^agent-workflow/' || true)"
+      if [ -n "$changed" ]; then
+        say "FAIL  $type [$id] 评审基线 $sha 之后还有非账本改动（reviewer 只读该 SHA）"
+        printf '%s\n' "$changed" | head -5 | sed 's/^/      /'
+        say "      → 修复：awf review-baseline $id 把基线推进到最新 commit，并做 old→new delta 复审"
+        rc=1; continue
+      fi
+      say "ok    $type [$id] 评审基线 ${sha}（工作区干净，基线后仅账本改动）"
+    done < <(ledger_task_files "$type" current)
+  done
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- merge 串行化（DEV-264）
+
+merge_usage() {
+  cat <<'EOF'
+用法：awf merge <branch> [--task ID] [--worktree PATH] [--into BRANCH]
+                [--gate "命令"] [--wait 秒] [--ttl 秒] [--no-clean] [--dry-run] [--json]
+
+串行合入 dev（或 --into 指定分支）一条流水线，全程持有 git common dir 的 merge lease：
+  1) 取锁（awf merge-lock 同款；--wait 排队等待、过期 lease 自动回收）
+  2) 在任务 worktree 里 rebase --onto 最新目标分支（sync/rebase）
+  3) 在主检出 merge --ff-only；合入前打 backup ref
+  4) 在目标分支复跑 gate（默认：--task 的 `验证` 字段；否则 check_workflow.sh + test/smoke.sh）
+  5) gate PASS → 清理 worktree 与任务分支；gate FAIL → 回滚目标分支并保留 worktree
+多次合入必须串行：锁在，不会两个会话同时推进主分支指针。只本地操作，不 push。
+EOF
+}
+
+merge_lock_usage() {
+  cat <<'EOF'
+用法：awf merge-lock acquire [--ttl 秒] [--wait 秒] [--task ID] [--branch B] [--note 说明] [--json]
+      awf merge-lock status [--json]
+      awf merge-lock release [--json]
+      awf merge-lock renew [--ttl 秒] [--json]
+
+git common dir 下的 awf-merge.lock（mkdir 原子租约），用于串行化「合入主分支」。
+  - acquire：取锁；被占用时立即失败，或 --wait 排队等待；过期 lease 自动回收
+  - status：显示持有人 / 到期时间 / 任务 / 分支（不取锁）
+  - release：释放锁（任何本机会话可手动释放，用于持有者崩溃后）
+  - renew：给已持有的锁续期
+awf merge 会自动 acquire/release，一般不用手工操作。
+EOF
+}
+
+merge_common_dir() {
+  local root="$1" d
+  d="$(git -C "$root" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  case "$d" in
+    /*) ;;
+    *) d="$(cd "$root" && cd "$d" 2>/dev/null && pwd)" || return 1 ;;
+  esac
+  printf '%s\n' "$d"
+}
+
+merge_lock_owner() {
+  printf '%s:%s:%s' "$(hostname 2>/dev/null || printf host)" "$$" "$(id -u 2>/dev/null || printf 0)"
+}
+
+merge_lock_try_acquire() {
+  local dir="$1" ttl="$2" task="${3:-}" branch="${4:-}" note="${5:-}" now exp
+  mkdir "$dir" 2>/dev/null || return 1
+  now="$(date +%s)"
+  exp=$((now + ttl))
+  merge_lock_owner > "$dir/owner" 2>/dev/null || true
+  printf '%s\n' "$now" > "$dir/acquired_at"
+  printf '%s\n' "$exp" > "$dir/expires_at"
+  printf '%s\n' "$task" > "$dir/task"
+  printf '%s\n' "$branch" > "$dir/branch"
+  printf '%s\n' "$note" > "$dir/note"
+  printf '%s\n' "$(merge_lock_owner)" > "$dir/owner_token"
+  return 0
+}
+
+merge_fmt_epoch() {
+  date -r "$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
+    || date -d "@$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null \
+    || printf '%s' "$1"
+}
+
+# 0 = 过期（可回收）；1 = 仍有效
+merge_lock_is_stale() {
+  local dir="$1" exp now
+  [ -d "$dir" ] || return 1
+  exp="$(cat "$dir/expires_at" 2>/dev/null || true)"
+  now="$(date +%s)"
+  case "$exp" in
+    ''|*[!0-9]*)
+      # 元数据写了一半就中断：只有 1 分钟以上没有更新的目录才当 stale
+      if [ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then return 0; fi
+      return 1 ;;
+  esac
+  [ "$exp" -le "$now" ] && return 0
+  return 1
+}
+
+merge_lock_reclaim_stale() {
+  local dir="$1" tmp
+  merge_lock_is_stale "$dir" || return 1
+  tmp="${dir}.stale.$$"
+  if mv "$dir" "$tmp" 2>/dev/null; then
+    rm -rf "$tmp"
+    return 0
+  fi
+  return 1
+}
+
+merge_lock_acquire_wait() {
+  local dir="$1" ttl="$2" wait="${3:-0}" task="${4:-}" branch="${5:-}" note="${6:-}" deadline
+  deadline=$(( $(date +%s) + wait ))
+  while :; do
+    if merge_lock_try_acquire "$dir" "$ttl" "$task" "$branch" "$note"; then return 0; fi
+    if merge_lock_reclaim_stale "$dir"; then continue; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then return 1; fi
+    sleep 1
+  done
+}
+
+merge_lock_summary() {
+  local d="$1" owner exp task branch note
+  owner="$(cat "$d/owner" 2>/dev/null || true)"
+  exp="$(cat "$d/expires_at" 2>/dev/null || true)"
+  task="$(cat "$d/task" 2>/dev/null || true)"
+  branch="$(cat "$d/branch" 2>/dev/null || true)"
+  note="$(cat "$d/note" 2>/dev/null || true)"
+  printf 'owner=%s expires=%s task=%s branch=%s%s' \
+    "${owner:-?}" "$([ -n "$exp" ] && merge_fmt_epoch "$exp" || printf '?')" \
+    "${task:--}" "${branch:--}" "$([ -n "$note" ] && printf ' note=%s' "$note")"
+}
+
+merge_lock_json() {
+  local d="$1"
+  printf '{"locked":%s,"owner":"%s","task":"%s","branch":"%s","note":"%s","pid":"%s","host":"%s","acquired_at":"%s","expires_at":"%s","expires_epoch":%s,"expired":%s}' \
+    "$([ -d "$d" ] && printf true || printf false)" \
+    "$(json_escape "$(cat "$d/owner" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/task" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/branch" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/note" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/pid" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/host" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/acquired_at" 2>/dev/null || true)")" \
+    "$(json_escape "$(cat "$d/expires_at" 2>/dev/null || true)")" \
+    "$(cat "$d/expires_at" 2>/dev/null || printf 0 | tr -dc '0-9'; [ -s "$d/expires_at" ] || printf 0)" \
+    "$([ -d "$d" ] && merge_lock_is_stale "$d" && printf true || printf false)"
+}
+
+cmd_merge_lock() {
+  local sub="${1:-}"; [ $# -gt 0 ] && shift
+  case "$sub" in
+    -h|--help|help) merge_lock_usage; return 0 ;;
+    '') merge_lock_usage >&2; return 2 ;;
+  esac
+  local root lockdir json=0 ttl=1800 wait=0 task="" branch="" note="" ok=1
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中"
+  cd "$root"
+  lockdir="$(merge_common_dir "$root")/awf-merge.lock" || die "awf merge-lock 需要 git 仓库（找 git common dir 失败）"
+  case "$sub" in
+    acquire)
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --ttl) ttl="$2"; shift 2 ;;
+          --ttl=*) ttl="${1#*=}"; shift ;;
+          --wait) wait="$2"; shift 2 ;;
+          --wait=*) wait="${1#*=}"; shift ;;
+          --task) task="$2"; shift 2 ;;
+          --task=*) task="${1#*=}"; shift ;;
+          --branch) branch="$2"; shift 2 ;;
+          --branch=*) branch="${1#*=}"; shift ;;
+          --note) note="$2"; shift 2 ;;
+          --note=*) note="${1#*=}"; shift ;;
+          --json) json=1; shift ;;
+          -h|--help) merge_lock_usage; return 0 ;;
+          *) die "未知参数：$1（用法：awf merge-lock acquire --ttl 秒 --wait 秒）" ;;
+        esac
+      done
+      printf '%s' "$ttl" | grep -Eq '^[0-9]+$' || die "--ttl 必须是非负整数"
+      printf '%s' "$wait" | grep -Eq '^[0-9]+$' || die "--wait 必须是非负整数"
+      if ! merge_lock_acquire_wait "$lockdir" "$ttl" "$wait" "$task" "$branch" "$note"; then
+        if [ "$json" -eq 1 ]; then merge_lock_json "$lockdir"; else say "FAIL  merge 锁被占用：$(merge_lock_summary "$lockdir")"; fi
+        return 1
+      fi
+      if [ "$json" -eq 1 ]; then merge_lock_json "$lockdir"; else say "已获取 merge 锁：$(merge_lock_summary "$lockdir")"; fi
+      ;;
+    status)
+      [ $# -gt 0 ] && [ "$1" = "--json" ] && json=1
+      if [ "$json" -eq 1 ]; then merge_lock_json "$lockdir"; return 0; fi
+      if [ -d "$lockdir" ]; then say "holding  $(merge_lock_summary "$lockdir")"; else say "free  （没有 merge 锁）"; fi
+      ;;
+    release)
+      while [ $# -gt 0 ]; do case "$1" in --json) json=1; shift ;; -h|--help) merge_lock_usage; return 0 ;; *) die "未知参数：$1" ;; esac; done
+      local was=""
+      [ -d "$lockdir" ] && was="$(merge_lock_summary "$lockdir")"
+      rm -rf "$lockdir"
+      if [ "$json" -eq 1 ]; then printf '{"released":true,"previous":"%s"}\n' "$(json_escape "$was")"; else say "已释放 merge 锁${was:+（原：${was}）}"; fi
+      ;;
+    renew)
+      local newttl=1800 now
+      while [ $# -gt 0 ]; do case "$1" in --ttl) newttl="$2"; shift 2 ;; --ttl=*) newttl="${1#*=}"; shift ;; --json) json=1; shift ;; -h|--help) merge_lock_usage; return 0 ;; *) die "未知参数：$1" ;; esac; done
+      [ -d "$lockdir" ] || die "没有可续期的 merge 锁"
+      printf '%s' "$newttl" | grep -Eq '^[0-9]+$' || die "--ttl 必须是非负整数"
+      now="$(date +%s)"; printf '%s\n' "$((now + newttl))" > "$lockdir/expires_at"
+      if [ "$json" -eq 1 ]; then merge_lock_json "$lockdir"; else say "已续期：$(merge_lock_summary "$lockdir")"; fi
+      ;;
+    *) die "未知子命令：${sub}（awf merge-lock acquire|status|release|renew）" ;;
+  esac
+  return 0
+}
+
+merge_exit_cleanup() {
+  local d="${AWF264_LOCK_DIR:-}" mine="${AWF264_LOCK_OWNER:-}"
+  [ -n "$d" ] && [ -n "$mine" ] && [ -d "$d" ] || return 0
+  if [ "$(cat "$d/owner_token" 2>/dev/null || true)" = "$mine" ]; then rm -rf "$d"; fi
+  AWF264_LOCK_DIR=""
+}
+
+cmd_merge() {
+  local branch="" task="" wt="" into="" gate="" wait=0 ttl=1800 clean=1 dry=0 json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --task) task="$2"; shift 2 ;;
+      --task=*) task="${1#*=}"; shift ;;
+      --worktree) wt="$2"; shift 2 ;;
+      --worktree=*) wt="${1#*=}"; shift ;;
+      --into) into="$2"; shift 2 ;;
+      --into=*) into="${1#*=}"; shift ;;
+      --gate) gate="$2"; shift 2 ;;
+      --gate=*) gate="${1#*=}"; shift ;;
+      --wait) wait="$2"; shift 2 ;;
+      --wait=*) wait="${1#*=}"; shift ;;
+      --ttl) ttl="$2"; shift 2 ;;
+      --ttl=*) ttl="${1#*=}"; shift ;;
+      --no-clean) clean=0; shift ;;
+      --dry-run) dry=1; shift ;;
+      --json) json=1; shift ;;
+      -h|--help) merge_usage; return 0 ;;
+      -*) die "未知参数：$1（awf merge --help 看用法）" ;;
+      *) [ -z "$branch" ] || die "多余参数：$1"; branch="$1"; shift ;;
+    esac
+  done
+  [ -n "$branch" ] || die "缺少分支：awf merge <branch> [--task ID] [--worktree PATH] ..."
+  branch="${branch#refs/heads/}"
+  printf '%s' "$wait" | grep -Eq '^[0-9]+$' || die "--wait 必须是非负整数"
+  printf '%s' "$ttl" | grep -Eq '^[0-9]+$' || die "--ttl 必须是非负整数"
+
+  local root main_wt common lockdir
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "awf merge 需要 git 仓库"
+  main_wt="$(git worktree list --porcelain 2>/dev/null | awk '/^worktree / { print substr($0, 10); exit }')"
+  [ -n "$main_wt" ] && [ -d "$main_wt" ] || die "找不到主 worktree（git worktree list 为空？）"
+  common="$(merge_common_dir "$root")" || die "无法定位 git common dir"
+  lockdir="$common/awf-merge.lock"
+  [ -n "$into" ] || into="$(git -C "$main_wt" symbolic-ref --short HEAD 2>/dev/null || true)"
+  into="${into#refs/heads/}"
+  [ -n "$into" ] || die "主检出处于游离 HEAD，无法确定合入目标；用 --into <branch>"
+  git -C "$main_wt" show-ref --verify --quiet "refs/heads/$into" || die "合入目标分支不存在：$into"
+  git -C "$main_wt" show-ref --verify --quiet "refs/heads/$branch" || die "待合入分支不存在：$branch"
+  [ "$branch" != "$into" ] || die "待合入分支与目标分支相同：$branch"
+
+  local wt_path=""
+  if [ -n "$wt" ]; then wt_path="$(cd "$wt" 2>/dev/null && pwd -P)" || die "worktree 不存在：$wt"; fi
+  local found_wt
+  found_wt="$(git worktree list --porcelain 2>/dev/null | awk -v b="refs/heads/$branch" '
+      /^worktree / { p = substr($0, 10) }
+      /^branch / { if ($2 == b) { print p; exit } }
+      /^$/ { p = "" }')"
+  if [ -n "$found_wt" ]; then
+    found_wt="$(cd "$found_wt" 2>/dev/null && pwd -P)" || found_wt=""
+  fi
+  if [ -n "$found_wt" ]; then
+    if [ -n "$wt_path" ] && [ "$wt_path" != "$found_wt" ]; then
+      die "分支 $branch 的 worktree 是 ${found_wt}，与 --worktree $wt_path 不一致"
+    fi
+    wt_path="$found_wt"
+  fi
+  if [ -n "$wt_path" ]; then
+    local wb wdirty
+    wb="$(git -C "$wt_path" symbolic-ref --short HEAD 2>/dev/null || true)"
+    [ "$wb" = "$branch" ] || die "worktree $wt_path 当前分支不是 ${branch}（而是 ${wb:-detached}）"
+    wdirty="$(git -C "$wt_path" status --porcelain 2>/dev/null || true)"
+    if [ -n "$wdirty" ]; then
+      say "FAIL  任务 worktree 不干净（先 commit）：$wt_path"
+      printf '%s\n' "$wdirty" | head -5 | sed 's/^/      /'
+      return 1
+    fi
+  fi
+
+  local mdirty
+  mdirty="$(git -C "$main_wt" status --porcelain 2>/dev/null || true)"
+  if [ -n "$mdirty" ]; then
+    say "FAIL  主检出 $main_wt 不干净，禁止合入（先清理/提交）"
+    printf '%s\n' "$mdirty" | head -5 | sed 's/^/      /'
+    return 1
+  fi
+  local main_gitdir
+  main_gitdir="$(git -C "$main_wt" rev-parse --absolute-git-dir 2>/dev/null || git -C "$main_wt" rev-parse --git-dir 2>/dev/null || true)"
+  case "$main_gitdir" in /*) ;; '') ;; *) main_gitdir="$main_wt/$main_gitdir" ;; esac
+  if [ -n "$main_gitdir" ] && { [ -d "$main_gitdir/rebase-merge" ] || [ -d "$main_gitdir/rebase-apply" ]; } \
+     || git -C "$main_wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    die "主检出有未完成的 merge/rebase/cherry-pick，先处理"
+  fi
+
+  if [ "$dry" -eq 1 ]; then
+    say "dry-run: 将把 ${branch} 同步并合入 ${into}（主树 ${main_wt}；worktree ${wt_path:-无}）"
+    say "         合入前 backup ref + gate 复跑（${gate:-任务验证字段或 check_workflow.sh + test/smoke.sh}）→ 通过后清理（clean=${clean}）"
+    return 0
+  fi
+
+  if ! merge_lock_acquire_wait "$lockdir" "$ttl" "$wait" "$task" "$branch" ""; then
+    say "FAIL  merge 锁被占用：$(merge_lock_summary "$lockdir")"
+    say "      稍后重试、加 --wait <秒> 排队，或 awf merge-lock status"
+    return 1
+  fi
+  AWF264_LOCK_DIR="$lockdir"
+  AWF264_LOCK_OWNER="$(cat "$lockdir/owner_token" 2>/dev/null || true)"
+  trap 'merge_exit_cleanup' EXIT
+
+  cd "$main_wt"
+  local pre rebased=0
+  pre="$(git rev-parse HEAD)"
+
+  # 1) sync/rebase：任务 worktree 里把分支 rebase 到目标分支最新
+  local rebase_out tmp_out rc
+  if [ -n "$wt_path" ]; then
+    if ! git merge-base --is-ancestor "$into" "$branch" 2>/dev/null; then
+      rc=0; rebase_out="$(git -C "$wt_path" rebase "$into" 2>&1)" || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        git -C "$wt_path" rebase --abort >/dev/null 2>&1 || true
+        say "FAIL  rebase $branch → $into 失败（冲突）；已中止 rebase，worktree 保留。"
+        printf '%s\n' "$rebase_out" | tail -12 | sed 's/^/      /'
+        return 1
+      fi
+      rebased=1
+    fi
+  elif ! git merge-base --is-ancestor "$into" "$branch" 2>/dev/null; then
+    say "FAIL  分支 ${branch} 未包含最新 ${into}，且没有对应 worktree 可 rebase（先同步或指定 --worktree）"
+    return 1
+  fi
+
+  # 2) 记录回滚点 + ff 合入
+  local backup_ref merge_out merged
+  backup_ref="refs/awf-backup/merge/$(slug "${task:-$branch}")-$(date +%Y%m%d-%H%M%S)"
+  git update-ref "$backup_ref" "$pre" 2>/dev/null || backup_ref=""
+  rc=0; merge_out="$(git merge --ff-only "$branch" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    say "FAIL  merge --ff-only $branch 失败（目标分支可能被别处推进）"
+    printf '%s\n' "$merge_out" | tail -6 | sed 's/^/      /'
+    [ -n "$backup_ref" ] && git update-ref -d "$backup_ref" >/dev/null 2>&1 || true
+    return 1
+  fi
+  merged="$(git rev-parse HEAD)"
+
+  # 3) 目标分支复跑 gate：--gate > 任务 `验证` 字段 > check_workflow.sh(+smoke)/smoke
+  local gate_source="--gate" tf=""
+  if [ -z "$gate" ] && [ -n "$task" ]; then
+    for tf in \
+      "agent-workflow/tasks/dev/current/$task.md" "agent-workflow/tasks/dev/done/$task.md" \
+      "agent-workflow/tasks/debug/current/$task.md" "agent-workflow/tasks/debug/done/$task.md" \
+      "agent-workflow/tasks/docs/current/$task.md" "agent-workflow/tasks/docs/done/$task.md"; do
+      [ -f "$tf" ] && break
+      tf=""
+    done
+    if [ -n "$tf" ]; then
+      gate="$(task_field "$tf" 验证)"
+      gate_source="任务 $task 的 验证 字段"
+    fi
+  fi
+  if [ -z "$gate" ]; then
+    if [ -f "agent-workflow/check_workflow.sh" ]; then
+      gate="bash ./agent-workflow/check_workflow.sh"
+      gate_source="默认：check_workflow.sh"
+      if [ -f "test/smoke.sh" ]; then
+        gate="$gate && bash test/smoke.sh"
+        gate_source="默认：check_workflow.sh + test/smoke.sh"
+      fi
+    elif [ -f "test/smoke.sh" ]; then
+      gate="bash test/smoke.sh"; gate_source="默认：test/smoke.sh"
+    else
+      gate=":"; gate_source="无验证脚本（跳过）"
+    fi
+  fi
+
+  local gate_out gate_rc=0
+  gate_out="$(cd "$main_wt" && bash -c "$gate" 2>&1)" || gate_rc=$?
+  if [ "$gate_rc" -ne 0 ]; then
+    say "FAIL  主分支复跑验证失败（exit=${gate_rc}）；回滚 $into 到 ${pre}（backup ref 保留：${backup_ref:-无}）"
+    printf '%s\n' "$gate_out" | tail -20 | sed 's/^/      /'
+    git reset --hard "$pre" >/dev/null 2>&1 || say "WARN  reset --hard 回滚失败，请手工检查（backup ref ${backup_ref:-无}）"
+    git clean -fd >/dev/null 2>&1 || true
+    say "      worktree 与分支保留（未清理），修复后重试 awf merge $branch"
+    return 1
+  fi
+
+  # 4) 成功：删 backup ref → 清理 worktree 与任务分支
+  [ -n "$backup_ref" ] && git update-ref -d "$backup_ref" >/dev/null 2>&1 || true
+  local cleaned=0 clean_note=""
+  if [ "$clean" -eq 1 ] && [ -n "$wt_path" ]; then
+    if git worktree remove "$wt_path" >/dev/null 2>&1; then
+      if git branch -d "$branch" >/dev/null 2>&1; then
+        cleaned=1; clean_note="已清理 worktree 与分支 $branch"
+      else
+        clean_note="worktree 已移除，但分支 $branch 删除失败（保留）"
+      fi
+    else
+      clean_note="worktree 清理失败（可能有未跟踪/忽略文件），保留：$wt_path"
+    fi
+  elif [ -n "$wt_path" ]; then
+    clean_note="--no-clean：保留 worktree $wt_path 与分支 $branch"
+  else
+    clean_note="无 worktree（分支 $branch 保留）"
+  fi
+
+  AWF264_LOCK_DIR=""
+  trap - EXIT
+  rm -rf "$lockdir"
+
+  if [ "$json" -eq 1 ]; then
+    printf '{"ok":true,"branch":"%s","into":"%s","pre":"%s","merged":"%s","rebased":%s,"gate_rc":%s,"gate_source":"%s","gate_output":"%s","cleaned":%s,"clean_note":"%s"}\n' \
+      "$(json_escape "$branch")" "$(json_escape "$into")" "$(json_escape "$pre")" "$(json_escape "$merged")" \
+      "$([ "$rebased" = 1 ] && printf true || printf false)" "$gate_rc" "$(json_escape "$gate_source")" \
+      "$(json_escape "$(printf '%s' "$gate_out" | tail -n 30)")" "$([ "$cleaned" = 1 ] && printf true || printf false)" "$(json_escape "$clean_note")"
+  else
+    say "已合入：$branch → $into @ ${merged}（pre=${pre}；rebase=${rebased}）"
+    say "gate PASS（${gate_source}）"
+    say "$clean_note"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- overview（DEV-264 统一可观测）
+
+overview_usage() {
+  cat <<'EOF'
+用法：awf overview [--json] [--no-peer]
+
+一屏总览（只读）：
+  - 本仓任务：current / review / blocked 与待老板拍板项（review/verify/handoff/blocked）
+  - awf-peer 会话：各客户端 running / idle 与 ctx%
+  - [awf] 会话池用量（per client：pool_total / limit / idle / running / claimed / ...）
+  - git worktree 与未合并分支
+  - awf-peer 任务：超时 / 待回执 / 运行中
+--json 输出机器可读结构；--no-peer 跳过 awf-peer（只看账本与 git）。
+awf-peer 定位顺序：AWF_PEER_BIN 环境变量 → 本仓 dsh-awf-dashboard/... → ~/.agents/skills/agent-dispatch/scripts/awf-peer。
+EOF
+}
+
+cmd_overview() {
+  local json=0 no_peer=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      --no-peer) no_peer=1; shift ;;
+      -h|--help) overview_usage; return 0 ;;
+      *) die "未知参数：$1（用法：awf overview [--json] [--no-peer]）" ;;
+    esac
+  done
+  local root peer=""
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+  if [ "$no_peer" -eq 0 ]; then
+    if [ -n "${AWF_PEER_BIN:-}" ]; then peer="$AWF_PEER_BIN"
+    elif [ -f "$root/dsh-awf-dashboard/skills/agent-dispatch/scripts/awf-peer" ]; then peer="$root/dsh-awf-dashboard/skills/agent-dispatch/scripts/awf-peer"
+    elif [ -f "$HOME/.agents/skills/agent-dispatch/scripts/awf-peer" ]; then peer="$HOME/.agents/skills/agent-dispatch/scripts/awf-peer"
+    fi
+  fi
+  command -v python3 >/dev/null 2>&1 || die "awf overview 需要 python3"
+  AWF_OV_JSON="$json" AWF_OV_PEER="$peer" AWF_OV_ROOT="$root" PYTHONIOENCODING=utf-8 python3 - <<'PY'
+import os, sys, json, subprocess, glob, datetime
+from concurrent.futures import ThreadPoolExecutor
+
+root = os.environ["AWF_OV_ROOT"]
+peer = os.environ.get("AWF_OV_PEER") or ""
+as_json = os.environ.get("AWF_OV_JSON") == "1"
+CLIENTS = ("dsh", "opencode", "codex", "claude")
+
+
+def run(cmd, timeout=20):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except Exception as e:  # noqa
+        return 127, "", str(e)
+
+
+def git(*args):
+    rc, out, _ = run(["git"] + list(args), 15)
+    return out if rc == 0 else ""
+
+
+def parse_task(path):
+    typ = path.replace("\\", "/").split("/tasks/")[1].split("/")[0]
+    task_id = os.path.basename(path)[:-3]
+    fields, title, lines = {}, "", open(path, encoding="utf-8", errors="replace").read().splitlines()
+    for line in lines:
+        if line.startswith("## [") and "] " in line:
+            title = line.split("] ", 1)[1].strip()
+        if line.startswith("|"):
+            parts = [p.strip() for p in line.strip().strip("|").split("|")]
+            if len(parts) >= 2 and parts[0] not in ("字段", "") and not set(parts[0]) <= set("-: "):
+                fields[parts[0]] = parts[1]
+    nxt = ""
+    for i, line in enumerate(lines):
+        if line.startswith("### 下一步") or line.startswith("### *下一步"):
+            for sub in lines[i + 1:]:
+                if sub.startswith("### "):
+                    break
+                if sub.strip():
+                    nxt = sub.strip()
+                    break
+            break
+    return {
+        "id": task_id, "type": typ, "status": fields.get("状态", ""),
+        "priority": fields.get("优先级", ""), "owner": fields.get("Owner", ""),
+        "updated": fields.get("最近更新", ""), "title": title, "next": nxt[:200],
+        "baseline": fields.get("评审基线", ""),
+    }
+
+
+tasks = []
+for typ in ("dev", "debug", "docs"):
+    for path in sorted(glob.glob(os.path.join(root, "agent-workflow", "tasks", typ, "current", "*.md"))):
+        if os.path.basename(path) == "README.md":
+            continue
+        tasks.append(parse_task(path))
+
+
+def peer_call(args, timeout=30):
+    if not peer:
+        return None, "awf-peer 不可用（未找到；可用 AWF_PEER_BIN 指定）"
+    rc, out, err = run([peer] + list(args), timeout)
+    data = None
+    if out.strip():
+        try:
+            data = json.loads(out)
+        except Exception:
+            pass
+    if data is None:
+        return None, (err.strip() or out.strip() or "awf-peer 无 JSON 输出")[:300]
+    return data, None
+
+
+peer_status, peer_status_err = peer_call(["status", "--json", "--limit", "200"], 40)
+list_data, list_err = peer_call(["list", "--project", root, "--client", "all", "--limit", "100", "--json"], 40)
+pools = {}
+pool_errors = {}
+if peer and not list_err:
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {c: ex.submit(peer_call, ["pool", "--project", root, "--client", c, "--json"], 50) for c in CLIENTS}
+        for c in CLIENTS:
+            data, err = futs[c].result()
+            if data is None:
+                pool_errors[c] = err
+            else:
+                pools[c] = data
+elif not peer:
+    list_err = "awf-peer 不可用（未找到；可用 AWF_PEER_BIN 指定）"
+    peer_status_err = list_err
+
+sessions_by_client = {}
+if isinstance(list_data, list):
+    for item in list_data:
+        c = item.get("client") or "?"
+        entry = sessions_by_client.setdefault(c, {"running": 0, "idle": 0, "total": 0, "items": []})
+        st = item.get("status") or "unknown"
+        entry["total"] += 1
+        if st == "running":
+            entry["running"] += 1
+        elif st == "idle":
+            entry["idle"] += 1
+        ctx = item.get("ctx_percent")
+        if ctx is None:
+            ctx = (item.get("context") or {}).get("percent")
+        entry["items"].append({
+            "session_id": item.get("session_id"), "status": st,
+            "ctx_percent": ctx, "title": item.get("title") or "",
+            "updated_at": item.get("updated_at"),
+        })
+
+pools_out = {}
+for c, snap in pools.items():
+    pools_out[c] = {
+        "pool_total": snap.get("pool_total"), "limit": snap.get("limit"),
+        "reusable_total": snap.get("reusable_total"),
+        "idle": len(snap.get("idle") or []), "running": len(snap.get("running") or []),
+        "claimed": len(snap.get("claimed") or []), "ungrouped": len(snap.get("ungrouped") or []),
+        "archived": len(snap.get("archived") or []),
+        "idle_items": [{"session_id": s.get("session_id"), "ctx_percent": (s.get("context") or {}).get("percent"),
+                        "title": s.get("title") or ""} for s in (snap.get("idle") or [])],
+    }
+
+timeouts, awaiting, running_tasks = [], [], []
+if isinstance(peer_status, list):
+    for t in peer_status:
+        if t.get("project") != root:
+            continue
+        st = t.get("status")
+        reply = t.get("reply") or {}
+        sent = reply.get("sent_statuses") or []
+        item = {"task_id": t.get("task_id"), "client": t.get("client"), "session_id": t.get("session_id"),
+                "status": st, "title": t.get("title") or "", "message_preview": t.get("message_preview") or "",
+                "updated": t.get("updated")}
+        if st == "timeout":
+            timeouts.append(item)
+        if st in ("starting", "running"):
+            running_tasks.append(item)
+        if reply.get("client") and reply.get("session_id"):
+            if st in ("starting", "running"):
+                awaiting.append(item)
+            elif st in ("done", "error", "timeout") and st not in sent and not reply.get("last_error"):
+                awaiting.append(item)
+
+wt_blocks = []
+cur = None
+for line in git("worktree", "list", "--porcelain").splitlines():
+    if line.startswith("worktree "):
+        cur = {"path": line[9:], "head": "", "branch": ""}
+        wt_blocks.append(cur)
+    elif cur is not None and line.startswith("HEAD "):
+        cur["head"] = line[5:]
+    elif cur is not None and line.startswith("branch "):
+        cur["branch"] = line[7:].replace("refs/heads/", "")
+if not wt_blocks:
+    wt_blocks = [{"path": root, "head": git("rev-parse", "HEAD").strip(), "branch": git("rev-parse", "--abbrev-ref", "HEAD").strip()}]
+base = wt_blocks[0].get("branch") or ""
+
+
+def branches(flag):
+    names = []
+    for line in git("branch", flag, base).splitlines():
+        line = line.strip()
+        if line.startswith("* "):
+            line = line[2:]
+        if line:
+            names.append(line)
+    return names
+
+
+merged_branches = branches("--merged")
+unmerged = branches("--no-merged")
+for i, w in enumerate(wt_blocks):
+    w["main"] = (i == 0)
+    w["merged"] = (not w["branch"]) or (w["branch"] in merged_branches)
+
+data = {
+    "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    "project": root, "base_branch": base,
+    "tasks": {"current": tasks,
+              "review": [t for t in tasks if t["status"] == "review"],
+              "blocked": [t for t in tasks if t["status"] == "blocked"],
+              "decision_items": [t for t in tasks if t["status"] in ("review", "verify", "handoff", "blocked")]},
+    "sessions": {"by_client": sessions_by_client, "error": list_err},
+    "pools": {"by_client": pools_out, "errors": pool_errors},
+    "worktrees": wt_blocks, "unmerged_branches": unmerged,
+    "peer_tasks": {"timeout": timeouts, "awaiting_receipt": awaiting, "running": running_tasks,
+                   "counts": {"timeout": len(timeouts), "awaiting_receipt": len(awaiting), "running": len(running_tasks)},
+                   "error": peer_status_err},
+}
+
+if as_json:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    sys.exit(0)
+
+L = []
+L.append("== awf overview · %s · 基准分支 %s ==" % (os.path.basename(root), base or "?"))
+L.append("   %s" % data["generated_at"])
+L.append("")
+L.append("任务：current %d · review %d · blocked %d" % (len(tasks), len(data["tasks"]["review"]), len(data["tasks"]["blocked"])))
+for t in tasks:
+    L.append("  [%s] %s %s @%s %s" % (t["status"] or "?", t["id"], t["priority"], t["owner"] or "-", t["title"][:70]))
+L.append("待老板拍板：%d" % len(data["tasks"]["decision_items"]))
+for t in data["tasks"]["decision_items"]:
+    L.append("  [%s] %s %s" % (t["status"], t["id"], t["title"][:60]))
+    if t["next"]:
+        L.append("        → " + t["next"][:120])
+L.append("")
+L.append("会话（awf-peer list）：")
+if list_err:
+    L.append("  不可用：%s" % list_err)
+else:
+    for c in CLIENTS:
+        e = sessions_by_client.get(c)
+        if not e:
+            L.append("  %s: （无会话）" % c)
+            continue
+        L.append("  %s: running %d / idle %d / total %d" % (c, e["running"], e["idle"], e["total"]))
+        for it in e["items"][:12]:
+            ctx = it.get("ctx_percent")
+            ctxs = ("%s%%" % ctx) if ctx is not None else "?"
+            L.append("      %-28s %-7s ctx %-5s %s" % (str(it.get("session_id"))[:28], it.get("status"), ctxs, (it.get("title") or "")[:50]))
+        if len(e["items"]) > 12:
+            L.append("      … 共 %d 个会话" % len(e["items"]))
+L.append("")
+L.append("池（[awf] 会话复用池）：")
+for c in CLIENTS:
+    if c in pools_out:
+        p = pools_out[c]
+        L.append("  %-8s %s/%s  idle %s · running %s · claimed %s · ungrouped %s · archived %s" % (
+            c, p["pool_total"], p["limit"], p["idle"], p["running"], p["claimed"], p["ungrouped"], p["archived"]))
+    elif c in pool_errors:
+        L.append("  %-8s 不可用：%s" % (c, str(pool_errors[c])[:90]))
+L.append("")
+L.append("worktree / 未合并分支（基准 %s）：%d 个 worktree，%d 个未合并分支" % (base or "?", len(wt_blocks), len(unmerged)))
+for w in wt_blocks:
+    mark = "main" if w.get("main") else ("未合入" if not w.get("merged") else "已合入")
+    L.append("  [%s] %s  %s  %s" % (mark, w.get("branch") or "(detached)", (w.get("head") or "")[:10], w.get("path")))
+if unmerged:
+    L.append("  未合并分支：" + ", ".join(unmerged[:15]) + (" …" if len(unmerged) > 15 else ""))
+L.append("")
+c = data["peer_tasks"]["counts"]
+L.append("awf-peer 任务：running %d · 超时 %d · 待回执 %d" % (c["running"], c["timeout"], c["awaiting_receipt"]))
+if peer_status_err:
+    L.append("  不可用：%s" % peer_status_err)
+for t in timeouts[:10]:
+    L.append("  [超时] %s %s:%s %s" % (t["task_id"], t["client"], str(t["session_id"])[:16], (t["title"] or t["message_preview"])[:50]))
+for t in awaiting[:10]:
+    L.append("  [待回执] %s %s:%s %s" % (t["task_id"], t["client"], str(t["session_id"])[:16], (t["title"] or t["message_preview"])[:50]))
+print("\n".join(L))
+PY
+}
+
 # ---------------------------------------------------------------- main
 
 main() {
@@ -3374,6 +4233,10 @@ main() {
     route)     cmd_route "$@" ;;
     skill-event) cmd_skill_event "$@" ;;
     verify)    cmd_verify "$@" ;;
+    review-baseline) cmd_review_baseline "$@" ;;
+    merge)     cmd_merge "$@" ;;
+    merge-lock) cmd_merge_lock "$@" ;;
+    overview)  cmd_overview "$@" ;;
     inbox)     cmd_inbox "$@" ;;
     validate)  cmd_validate "$@" ;;
     task-id)   cmd_task_id "$@" ;;
@@ -3386,7 +4249,7 @@ main() {
     upgrade)     cmd_upgrade "$@" ;;
     install-hooks) cmd_install_hooks "$@" ;;
     ""|-h|--help|help) usage ;;
-    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / task-id / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
+    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks / review-baseline / merge / merge-lock / overview）" ;;
   esac
 }
 

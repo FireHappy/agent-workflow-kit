@@ -151,7 +151,103 @@ def load_task(task_id: str) -> dict:
         raise PeerError(f"读取派发任务失败：{task_id}（{error}）")
     if not isinstance(data, dict):
         raise PeerError(f"派发任务记录损坏：{task_id}")
+    if apply_governance(data):
+        save_task(data)
     return data
+
+
+# ---------------------------------------------------------------------------
+# DEV-264：派发消息治理（supersede / cancel / TTL 过期 / 同票据补充合并）
+# ---------------------------------------------------------------------------
+
+TERMINAL_STATUSES = ("done", "error", "timeout", "cancelled", "superseded", "expired")
+GOVERNED_STATUSES = ("cancelled", "superseded", "expired")
+
+
+def governance_path(task_id: str) -> Path:
+    return state_home() / "governance" / (re.sub(r"[^\w.-]", "_", str(task_id)) + ".json")
+
+
+def read_governance(task_id: str):
+    """读 cancel/supersede 标记（独立文件，等待循环每秒轮询且不会被旧的 save 覆盖）。"""
+    path = governance_path(task_id)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("status") in GOVERNED_STATUSES:
+        return data
+    return None
+
+
+def write_governance(task_id: str, status: str, **extra) -> dict:
+    event = {"status": status, "at": now_ms()}
+    event.update({key: value for key, value in extra.items() if value not in (None, "")})
+    atomic_write_json(governance_path(task_id), event)
+    return event
+
+
+def task_ttl_expired(task: dict) -> bool:
+    # timeout 只是「调用方停止等待」，任务可能还在跑：TTL / cancel / supersede 仍要生效。
+    if task.get("status") in ("done", "error", "cancelled", "superseded", "expired"):
+        return False
+    try:
+        expires = int(task.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    return expires > 0 and now_ms() >= expires
+
+
+def governance_detail(task: dict, gov: dict) -> str:
+    """治理状态的统一说明（wait / status / overview 共用；不误导继续执行）。"""
+    status = str(gov.get("status") or "")
+    if status == "cancelled":
+        reason = str(gov.get("reason") or "").strip()
+        return "任务已取消" + ("（原因：%s）" % reason if reason else "") + "；旧消息不得继续执行"
+    if status == "superseded":
+        by = str(gov.get("superseded_by") or "").strip()
+        return "任务已被取代" + ("（新任务 %s）" % by if by else "") + "；旧消息不得继续执行"
+    if status == "expired":
+        return "任务已过期（TTL 到点，未完成/未回执）；不再等待、不再执行"
+    return ""
+
+
+def apply_governance(task: dict):
+    """把 cancel/supersede 标记或 TTL 过期合并进任务记录；返回生效的治理事件。"""
+    if task.get("status") in ("done", "error", "cancelled", "superseded", "expired"):
+        return None
+    gov = read_governance(task.get("task_id") or "")
+    if gov is None and task_ttl_expired(task):
+        gov = {"status": "expired", "at": now_ms(), "source": "ttl"}
+    if gov is None:
+        return None
+    task["status"] = gov["status"]
+    task["governance"] = gov
+    task["governed_at"] = gov.get("at") or now_ms()
+    task["governance_detail"] = governance_detail(task, gov)
+    return gov
+
+
+def check_governance(task: dict):
+    """等待循环里调用：应用治理并落盘；有治理事件时返回事件。"""
+    gov = apply_governance(task)
+    if gov:
+        save_task(task)
+    return gov
+
+
+def with_governance_footer(task: dict, message: str) -> str:
+    """派发消息尾部附治理提示：收到更新/取代消息时先自检，过期/被取代/取消不执行。"""
+    parts = ["", "", "---", "[awf-peer 派发消息治理] task_id=%s" % task.get("task_id")]
+    if task.get("ticket"):
+        parts.append("ticket=%s" % task.get("ticket"))
+    if task.get("expires_at"):
+        parts.append("TTL 到期 %s（过期后不会执行）" % iso_time(task.get("expires_at")))
+    parts.append("开始前若收到更新/取代/取消消息，先 `awf-peer status <task_id> --json` 自检；"
+                 "status 为 superseded / cancelled / expired 时不要执行旧指令，回一句「已过期/已被取代，跳过」。")
+    return str(message) + "\n".join(parts)
 
 
 @contextmanager
@@ -177,6 +273,8 @@ def all_tasks() -> list:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("task_id"):
+                if apply_governance(data):
+                    save_task(data)
                 tasks.append(data)
         except (OSError, ValueError):
             continue
@@ -2203,6 +2301,9 @@ def dsh_wait(task: dict, deadline: float, poll_seconds: float = 1.0, single_poll
     # 不能用一个极短的 deadline 代替它：dsh_connect 里 lsof/HTTP 的固定耗时
     # 会先耗完预算，导致轮询一次都没发生。
     while single_poll or time.time() < deadline:
+        if apply_governance(task):
+            save_task(task)
+            return str(task.get("status") or ""), str(task.get("governance_detail") or "")
         rows = api.sessions()
         row = None
         for candidate in rows:
@@ -3279,7 +3380,8 @@ def send_task(client: str, task: dict, message: str) -> None:
 
 
 def dispatch(client: str, session_id: str, project: str, message: str,
-             title: Optional[str] = None) -> dict:
+             title: Optional[str] = None, ticket: Optional[str] = None,
+             ttl_seconds: Optional[int] = None) -> dict:
     if client not in CLIENTS:
         raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
     if title is not None:
@@ -3304,21 +3406,30 @@ def dispatch(client: str, session_id: str, project: str, message: str,
     }
     if title:
         task["title"] = title
+    if ticket:
+        task["ticket"] = str(ticket).strip()
+    if ttl_seconds:
+        task["ttl_seconds"] = int(ttl_seconds)
+        task["expires_at"] = int(task.get("created_at") or now_ms()) + int(ttl_seconds) * 1000
+    outgoing = with_governance_footer(task, message)
     if client == "opencode":
-        opencode_send(task, message)
+        opencode_send(task, outgoing)
     elif client == "codex":
-        codex_send(task, message)
+        codex_send(task, outgoing)
     elif client == "dsh":
-        dsh_send(task, message)
+        dsh_send(task, outgoing)
     elif client == "claude":
-        claude_send(task, message)
+        claude_send(task, outgoing)
     save_task(task)
     return task
 
 
 def refresh_task(task: dict) -> dict:
     previous = task.get("status")
-    if previous in ("done", "error"):
+    if previous in ("done", "error", "cancelled", "superseded", "expired"):
+        return task
+    if apply_governance(task):
+        save_task(task)
         return task
     client = task.get("client")
     if client == "opencode":
@@ -3368,7 +3479,7 @@ def retry_pool_overflow(task: dict) -> str:
         task["overflow_retry"] = {"from": old_sid, "to": new_sid, "at": now_ms()}
         task.pop("error", None)
         task["status"] = "starting"
-        send_task(client, task, message)
+        send_task(client, task, with_governance_footer(task, message))
         record_pool_claim(new_sid, task["task_id"], str(pool.get("sender") or ""), title)
         save_task(task)
         return new_sid
@@ -3384,6 +3495,8 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
     deadline = time.time() + max(0, timeout)
     if task.get("client") == "dsh":
         while True:
+            if check_governance(task):
+                return str(task.get("status") or ""), str(task.get("governance_detail") or "")
             status, detail = dsh_wait(task, deadline)
             if status == "done":
                 save_task(task)
@@ -3410,6 +3523,8 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
             save_task(task)
             return "error", detail
     while True:
+        if check_governance(task):
+            return str(task.get("status") or ""), str(task.get("governance_detail") or "")
         refresh_task(task)
         if task.get("status") == "done":
             return "done", task.get("result") or ""
@@ -3435,7 +3550,8 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
 
 
 def build_reply_text(task: dict, status: str, detail: str) -> str:
-    label = {"done": "完成", "error": "失败", "timeout": "超时"}.get(status, status)
+    label = {"done": "完成", "error": "失败", "timeout": "超时",
+             "cancelled": "已取消", "superseded": "已被取代", "expired": "已过期"}.get(status, status)
     target = f"{task.get('client')}:{task.get('session_id')}"
     lines = [f"【awf-peer 自动回传】任务 {task.get('task_id')} {label}（{target}）"]
     if status == "done":
@@ -3443,6 +3559,8 @@ def build_reply_text(task: dict, status: str, detail: str) -> str:
         lines.extend(["", "结果：" + (short_text(result, 4000) if result else "（无输出）")])
     elif status == "error":
         lines.extend(["", "错误：" + short_text(str(task.get("error") or detail or "执行失败"), 2000)])
+    elif status in GOVERNED_STATUSES:
+        lines.extend(["", "状态：" + short_text(str(task.get("governance_detail") or detail or status), 500)])
     else:
         lines.extend(["", "超时：" + short_text(str(detail or ""), 2000)])
         lines.extend([
@@ -3524,12 +3642,13 @@ def wait_task(task: dict, timeout: int) -> tuple:
     with task_wait_lock(task["task_id"]):
         # 以磁盘上的最新记录为准：watcher 或另一次 wait 可能刚刚推进了状态/回传标记。
         fresh = load_task(task["task_id"])
-        if fresh.get("status") in ("done", "error"):
+        if fresh.get("status") in ("done", "error", "cancelled", "superseded", "expired"):
             status = fresh["status"]
-            detail = str(fresh.get("result") or fresh.get("error") or "")
+            detail = str(fresh.get("result") or fresh.get("error")
+                         or fresh.get("governance_detail") or "")
         else:
             status, detail = _wait_task_inner(fresh, timeout)
-        if status in ("done", "error") and isinstance(fresh.get("pool"), dict):
+        if status in ("done", "error") + GOVERNED_STATUSES and isinstance(fresh.get("pool"), dict):
             # 池会话进入终态才解除本地占用；timeout 仍算占用（可能还在跑），等 TTL 过期
             remove_pool_claim(str(fresh.get("session_id") or ""))
         deliver_reply(fresh, status, detail)
@@ -3544,6 +3663,8 @@ def task_view(task: dict) -> dict:
     view["updated"] = iso_time(task.get("updated_at"))
     view["created"] = iso_time(task.get("created_at"))
     view["message_preview"] = short_text(task.get("message"), 80)
+    if task.get("expires_at"):
+        view["expires"] = iso_time(task.get("expires_at"))
     return view
 
 
@@ -3684,6 +3805,357 @@ def cmd_pool(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# DEV-264：治理 CLI（cancel / supersede / 票据补充合并 / TTL）与结构化回执
+# ---------------------------------------------------------------------------
+
+def parse_ttl(value) -> int:
+    """--ttl：秒数，或带单位 30s / 10m / 2h / 1d；返回正整数秒。"""
+    raw = str(value).strip().lower()
+    match = re.fullmatch(r"(\d+)\s*([smhd]?)", raw)
+    if not match:
+        raise PeerError("--ttl 格式无效：%r（用秒数，或 30s / 10m / 2h / 1d）" % value)
+    seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2) or "s"]
+    if seconds <= 0:
+        raise PeerError("--ttl 必须大于 0")
+    return seconds
+
+
+def find_active_task_for_ticket(ticket: str, project: str) -> Optional[dict]:
+    """同项目同票据的最新在途任务（done/error/governed 不算在途）。"""
+    ticket = str(ticket).strip()
+    if not ticket:
+        return None
+    for task in all_tasks():
+        if str(task.get("ticket") or "") != ticket:
+            continue
+        if task.get("project") != project:
+            continue
+        if task.get("status") in ("done", "error") or task.get("status") in GOVERNED_STATUSES:
+            continue
+        return task
+    return None
+
+
+def mark_superseded(old: dict, by_task_id: str, reason: str = "") -> dict:
+    status = old.get("status")
+    if status in ("done", "error"):
+        raise PeerError("任务 %s 已完成（%s），无需取代" % (old.get("task_id"), status))
+    if status == "superseded":
+        return old
+    if status in GOVERNED_STATUSES:
+        raise PeerError("任务 %s 已 %s，不能再标 superseded" % (old.get("task_id"), status))
+    write_governance(old["task_id"], "superseded", superseded_by=by_task_id, reason=reason)
+    apply_governance(old)
+    save_task(old)
+    return old
+
+
+# ---------------------------------------------------------------- 结构化回执
+RECEIPT_REQUIRED = ("target_task_id", "branch", "worktree", "commit",
+                    "verification", "unverified", "capability_boundary")
+RECEIPT_BEGIN = "<!-- awf:receipt:start"
+RECEIPT_END = "<!-- awf:receipt:end -->"
+RECEIPT_ALIASES = {
+    "target_task_id": ("target_task_id", "target_task", "task_id", "task", "任务ID", "目标项目任务ID", "目标任务ID"),
+    "branch": ("branch", "分支"),
+    "worktree": ("worktree", "worktree_path", "工作树"),
+    "commit": ("commit", "commit_sha", "sha", "commit_id", "提交"),
+    "verification": ("verification", "verifications", "verify", "验证", "验证命令与输出"),
+    "unverified": ("unverified", "unverified_points", "not_verified", "未验证点", "未验证"),
+    "capability_boundary": ("capability_boundary", "boundaries", "limits", "能力边界"),
+    "receipt_version": ("receipt_version", "version", "版本"),
+}
+
+
+def receipt_alias_keys() -> set:
+    keys = set()
+    for names in RECEIPT_ALIASES.values():
+        keys.update(names)
+    return keys
+
+
+def _receipt_pick(raw: dict, canonical: str):
+    for key in RECEIPT_ALIASES[canonical]:
+        if key in raw and raw[key] not in (None, ""):
+            return raw[key]
+    return None
+
+
+def _receipt_str_list(value) -> list:
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return [str(value)]
+
+
+def _receipt_verification(value) -> list:
+    if value in (None, ""):
+        return []
+    if isinstance(value, (str, dict)):
+        value = [value]
+    out = []
+    if not isinstance(value, (list, tuple)):
+        return out
+    for item in value:
+        if isinstance(item, str):
+            out.append({"command": item, "exit_code": None, "output": ""})
+            continue
+        if not isinstance(item, dict):
+            continue
+        command = item.get("command", item.get("cmd", item.get("命令", "")))
+        code = item.get("exit_code", item.get("code", item.get("rc")))
+        try:
+            code = int(code) if code is not None else None
+        except (TypeError, ValueError):
+            code = None
+        output = item.get("output", item.get("result", item.get("输出", "")))
+        if isinstance(output, (list, tuple)):
+            output = "\n".join(str(part) for part in output)
+        out.append({"command": str(command or ""), "exit_code": code, "output": str(output or "")})
+    return out
+
+
+def normalize_receipt(raw: dict) -> dict:
+    receipt = {"receipt_version": _receipt_pick(raw, "receipt_version") or 1}
+    for key in ("target_task_id", "branch", "worktree", "commit"):
+        value = _receipt_pick(raw, key)
+        receipt[key] = str(value).strip() if value is not None else ""
+    receipt["verification"] = _receipt_verification(_receipt_pick(raw, "verification"))
+    receipt["unverified"] = _receipt_str_list(_receipt_pick(raw, "unverified"))
+    receipt["capability_boundary"] = _receipt_str_list(_receipt_pick(raw, "capability_boundary"))
+    receipt["missing"] = receipt_missing(receipt)
+    return receipt
+
+
+def receipt_missing(receipt: dict) -> list:
+    missing = []
+    for key in RECEIPT_REQUIRED:
+        value = receipt.get(key)
+        if value is None or value == "" or value == []:
+            missing.append(key)
+    return missing
+
+
+def extract_receipt(text: str) -> Optional[dict]:
+    """从任务结果文本里找结构化回执 JSON（```json 代码块或裸对象，取最后一个像回执的 dict）。"""
+    if not text:
+        return None
+    candidates = []
+    for match in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S):
+        candidates.append(match.group(1).strip())
+    for match in re.finditer(r"\{", text):
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(match.start(), len(text)):
+            char = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    candidates.append(text[match.start():index + 1])
+                    break
+    known = receipt_alias_keys()
+    found = None
+    for candidate in candidates:
+        try:
+            obj = json.loads(candidate)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if len(set(obj) & known) >= 2:
+            found = obj
+    return found
+
+
+def _md_cell(value, limit: int = 1000) -> str:
+    text = str(value if value is not None else "").replace("\r", "")
+    if len(text) > limit:
+        text = text[:limit] + " …（截断）"
+    return text.replace("|", "\\|").replace("\n", "<br>")
+
+
+def render_receipt_markdown(receipt: dict, task_id: str, updated_at: int) -> str:
+    lines = [
+        "<!-- awf:receipt:start task=%s -->" % task_id,
+        "### 结构化回执 · task %s（更新 %s）" % (task_id, iso_time(updated_at)),
+        "",
+        "| 字段 | 内容 |",
+        "|------|------|",
+        "| 目标项目任务 ID | %s |" % _md_cell(receipt.get("target_task_id") or "（未提供）"),
+        "| 分支 | %s |" % _md_cell(receipt.get("branch") or "（未提供）"),
+        "| worktree | %s |" % _md_cell(receipt.get("worktree") or "（未提供）"),
+        "| commit | %s |" % _md_cell(receipt.get("commit") or "（未提供）"),
+        "",
+        "**验证命令与输出**",
+        "",
+    ]
+    verification = receipt.get("verification") or []
+    if not verification:
+        lines.append("- （未提供）")
+    for item in verification:
+        code = item.get("exit_code")
+        lines.append("- `%s` → exit %s" % (str(item.get("command") or "").replace("`", "'"),
+                                           "?" if code is None else code))
+        output = str(item.get("output") or "").strip()
+        if output:
+            lines.append("  - 输出：%s" % _md_cell(output, 1200))
+    lines.append("")
+    lines.append("**未验证点**")
+    lines.append("")
+    unverified = receipt.get("unverified") or []
+    lines += ["- %s" % _md_cell(item) for item in unverified] or ["- （未提供）"]
+    lines.append("")
+    lines.append("**能力边界**")
+    lines.append("")
+    boundary = receipt.get("capability_boundary") or []
+    lines += ["- %s" % _md_cell(item) for item in boundary] or ["- （未提供）"]
+    if receipt.get("missing"):
+        lines.append("")
+        lines.append("> 回执缺字段：%s" % "、".join(receipt["missing"]))
+    lines.append(RECEIPT_END)
+    return "\n".join(lines)
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=".awf-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def update_receipt_anchor(path: Path, block: str) -> None:
+    """把回执写进锚点文件的 <!-- awf:receipt:start … --> 区块；没有区块就在文件尾追加。"""
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    start = text.find(RECEIPT_BEGIN)
+    end = text.find(RECEIPT_END)
+    if start >= 0 and end > start:
+        new_text = text[:start] + block + text[end + len(RECEIPT_END):]
+    else:
+        separator = "" if (not text or text.endswith("\n")) else "\n"
+        prefix = "\n" if text else ""
+        new_text = text + separator + prefix + block + "\n"
+    atomic_write_text(path, new_text)
+
+
+def cmd_cancel(args) -> int:
+    task = load_task(args.task_id)
+    status = task.get("status")
+    if status == "cancelled":
+        print("cancelled: %s（已取消）" % task["task_id"])
+        return 0
+    if status in ("done", "error"):
+        raise PeerError("任务 %s 已是终态 %s，不能取消" % (task["task_id"], status))
+    if status in GOVERNED_STATUSES:
+        raise PeerError("任务 %s 已 %s，不能取消" % (task["task_id"], status))
+    write_governance(task["task_id"], "cancelled", reason=(args.reason or ""))
+    apply_governance(task)
+    save_task(task)
+    if args.json:
+        print(json.dumps(task_view(task), ensure_ascii=False, indent=2))
+    else:
+        print("cancelled: %s%s" % (task["task_id"], "  原因：%s" % args.reason if args.reason else ""))
+        print("旧消息送达后按治理提示自检即跳过；wait 会立即返回 cancelled。")
+    return 0
+
+
+def cmd_supersede(args) -> int:
+    old = load_task(args.task_id)
+    new = load_task(args.by)
+    if new.get("task_id") == old.get("task_id"):
+        raise PeerError("不能用任务取代自己")
+    old = mark_superseded(old, new["task_id"], args.reason or "")
+    new["supersedes"] = sorted(set(new.get("supersedes") or []) | {old["task_id"]})
+    save_task(new)
+    if args.json:
+        print(json.dumps({"superseded": old["task_id"], "superseded_by": new["task_id"]}, ensure_ascii=False, indent=2))
+    else:
+        print("superseded: %s → %s" % (old["task_id"], new["task_id"]))
+    return 0
+
+
+def cmd_receipt(args) -> int:
+    if args.template:
+        template = {
+            "receipt_version": 1,
+            "target_task_id": "<目标项目任务 ID，如 DEV-264>",
+            "branch": "feat/<任务ID>-<slug>",
+            "worktree": "/abs/path/to/<repo>.worktrees/<任务ID>",
+            "commit": "<最终本地 commit SHA>",
+            "verification": [
+                {"command": "<验证命令>", "exit_code": 0, "output": "<关键输出摘要>"}
+            ],
+            "unverified": ["<未验证点；没有就写 无>"],
+            "capability_boundary": ["<能力边界；没有就写 无>"],
+        }
+        print(json.dumps(template, ensure_ascii=False, indent=2))
+        return 0
+    if not args.task_id:
+        raise PeerError("缺少 task_id：`awf-peer receipt <task_id>`；打印模板用 `awf-peer receipt --template`")
+    task = load_task(args.task_id)
+    receipt = task.get("receipt") if isinstance(task.get("receipt"), dict) else None
+    parsed = extract_receipt(task.get("result") or "")
+    if parsed is not None:
+        receipt = normalize_receipt(parsed)
+        receipt["updated_at"] = now_ms()
+        receipt["task_id"] = task["task_id"]
+        receipt["source"] = "result"
+        task["receipt"] = receipt
+        save_task(task)
+    elif receipt is None:
+        raise PeerError("任务 %s 的结果里没有可解析的结构化回执 JSON；可用 `awf-peer receipt --template` 看模板"
+                        % task["task_id"])
+    fresh_receipt = normalize_receipt(receipt)
+    fresh_receipt["updated_at"] = receipt.get("updated_at")
+    fresh_receipt["task_id"] = task["task_id"]
+    fresh_receipt["source"] = receipt.get("source") or "stored"
+    task["receipt"] = fresh_receipt
+    save_task(task)
+    anchor_path = None
+    if args.anchor:
+        anchor_path = Path(args.anchor).expanduser().resolve()
+        if not anchor_path.is_file():
+            raise PeerError("锚点文件不存在：%s" % anchor_path)
+        update_receipt_anchor(anchor_path, render_receipt_markdown(fresh_receipt, task["task_id"],
+                                                                  fresh_receipt.get("updated_at") or now_ms()))
+    if args.json:
+        print(json.dumps(fresh_receipt, ensure_ascii=False, indent=2))
+    else:
+        print(render_receipt_markdown(fresh_receipt, task["task_id"],
+                                      fresh_receipt.get("updated_at") or now_ms()))
+        if anchor_path:
+            print("\n锚点已更新：%s" % anchor_path)
+    if fresh_receipt.get("missing"):
+        print("awf-peer: 回执缺字段：%s" % "、".join(fresh_receipt["missing"]), file=sys.stderr)
+    return 0
+
+
 def cmd_send(args) -> int:
     project = normalize_project(args.project)
     if args.title is not None and not str(args.title).strip():
@@ -3705,7 +4177,19 @@ def cmd_send(args) -> int:
     selected = None
     if args.worker and args.pool:
         raise PeerError("--worker 与 --pool 只能二选一：--worker 按 Worker 标题匹配，--pool 选项目级 [awf] 会话池")
-    if args.worker:
+    append_source = None
+    if args.append:
+        if not args.ticket:
+            raise PeerError("--append 需要 --ticket <票据>：只对同票据的在途任务补充合并")
+        if args.worker or args.pool:
+            raise PeerError("--append 复用原任务的目标会话，不能与 --worker / --pool 同用")
+        append_source = find_active_task_for_ticket(args.ticket, project)
+        if append_source is None:
+            raise PeerError("票据 %s 没有在途任务可补充；首次派发请去掉 --append" % args.ticket)
+        client, session_id = append_source.get("client"), append_source.get("session_id")
+        # --append 时位置参数全是补充内容（不传 target，目标复用原任务）
+        message = " ".join(([args.target] if args.target else []) + list(args.message or [])).strip()
+    elif args.worker:
         # 用 --worker 时没有必需的位置 target；argparse 会把第一个消息词放进 args.target
         parts = ([args.target] if args.target else []) + list(args.message or [])
         message = " ".join(parts).strip()
@@ -3726,6 +4210,20 @@ def cmd_send(args) -> int:
         message = sys.stdin.read().strip()
     if not message:
         raise PeerError("任务内容不能为空（传文本，或用 `-` 从 stdin 读取）")
+    if append_source is not None:
+        message = (
+            str(append_source.get("message") or "").rstrip()
+            + "\n\n【补充 · 合并自 %s；旧消息已标 superseded】\n%s" % (append_source["task_id"], message)
+        )
+    if args.ticket and not args.append and not args.supersede:
+        duplicate = find_active_task_for_ticket(args.ticket, project)
+        if duplicate is not None:
+            raise PeerError(
+                "票据 %s 已有在途任务 %s（%s）。补充用 `awf-peer send --ticket %s --append ...`；"
+                "确认重派用 `--supersede %s`" % (args.ticket, duplicate["task_id"],
+                                                  duplicate.get("status"), args.ticket, duplicate["task_id"])
+            )
+    ttl_seconds = parse_ttl(args.ttl) if args.ttl else None
     if args.pool:
         # 池选取 → 阈值判定 / 回收 / 新建 → 改名 → 派发 → 占用标记全程串行，
         # 避免并发派发挑中同一个 idle 会话。
@@ -3771,7 +4269,8 @@ def cmd_send(args) -> int:
                 if chosen is not None:
                     session_id = str(chosen["session_id"])
                     ensure_title_target_allowed(args, client, session_id)
-                    task = dispatch(client, session_id, project, message, pool_title)
+                    task = dispatch(client, session_id, project, message, pool_title,
+                                    ticket=args.ticket, ttl_seconds=ttl_seconds)
                     claim_mode = "running"
                     running_now = pool_running_now(client, project, session_id)
                     if running_now:
@@ -3811,7 +4310,8 @@ def cmd_send(args) -> int:
                 reported_wait = True
             time.sleep(2.0)
     else:
-        task = dispatch(client, session_id, project, message, args.title)
+        task = dispatch(client, session_id, project, message, args.title,
+                        ticket=args.ticket, ttl_seconds=ttl_seconds)
     reply_target = None
     if not args.no_reply:
         try:
@@ -3837,8 +4337,20 @@ def cmd_send(args) -> int:
     if reply_target:
         task["reply"] = dict(reply_target)
         task["reply"]["state"] = "pending"
-    if selected or reply_target or args.pool:
-        save_task(task)
+    if args.ticket:
+        task["ticket"] = str(args.ticket).strip()
+    if ttl_seconds:
+        task["ttl_seconds"] = ttl_seconds
+        task["expires_at"] = int(task.get("created_at") or now_ms()) + ttl_seconds * 1000
+    if append_source is not None:
+        task["supersedes"] = sorted(set(task.get("supersedes") or []) | {append_source["task_id"]})
+    if args.supersede:
+        task["supersedes"] = sorted(set(task.get("supersedes") or []) | {args.supersede})
+    save_task(task)
+    if args.supersede:
+        mark_superseded(load_task(args.supersede), task["task_id"], "被新任务 %s 取代" % task["task_id"])
+    if append_source is not None:
+        mark_superseded(load_task(append_source["task_id"]), task["task_id"], "同票据补充合并")
     if args.wait:
         status, detail = wait_task(task, args.timeout)
         if args.json:
@@ -3901,8 +4413,18 @@ def cmd_status(args) -> int:
             print(f"status: {view['status']}")
             print(f"project: {view['project']}")
             print(f"updated: {view.get('updated')}")
+            if view.get("ticket"):
+                print(f"ticket: {view['ticket']}")
+            if view.get("expires"):
+                print(f"expires: {view['expires']}")
+            if view.get("governance_detail"):
+                print(f"governance: {view['governance_detail']}")
+            if view.get("supersedes"):
+                print(f"supersedes: {', '.join(view['supersedes'])}")
             if view.get("error"):
                 print(f"error: {view['error']}")
+            if view.get("receipt"):
+                print("receipt: yes（awf-peer receipt %s --json 查看）" % view.get("task_id"))
             if view.get("result"):
                 print()
                 print(short_text(view["result"], 1000))
@@ -3963,8 +4485,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
     p_send.add_argument("--title", help="仅 --worker / --pool 向 Worker 派发时更新会话标题；回执/回复不得传")
+    p_send.add_argument("--ticket", help="票据/目标项目任务号（如 DEV-264）：同票据在途去重，status 与回执展示")
+    p_send.add_argument("--ttl", help="任务存活秒数，或 30s / 10m / 2h / 1d；到期未完成自动标 expired")
+    p_send.add_argument("--append", action="store_true", help="补充同票据在途任务：旧消息+补充合并成一条新任务，旧任务标 superseded")
+    p_send.add_argument("--supersede", metavar="TASK_ID", help="新任务取代指定旧任务（旧任务标 superseded）")
     p_send.add_argument("--json", action="store_true")
     p_send.set_defaults(func=cmd_send)
+
+    p_cancel = sub.add_parser("cancel", help="取消任务（标 cancelled；迟到旧消息按治理提示跳过）")
+    p_cancel.add_argument("task_id")
+    p_cancel.add_argument("--reason")
+    p_cancel.add_argument("--json", action="store_true")
+    p_cancel.set_defaults(func=cmd_cancel)
+
+    p_supersede = sub.add_parser("supersede", help="用新任务取代旧任务（旧任务标 superseded）")
+    p_supersede.add_argument("task_id")
+    p_supersede.add_argument("--by", required=True, metavar="TASK_ID")
+    p_supersede.add_argument("--reason")
+    p_supersede.add_argument("--json", action="store_true")
+    p_supersede.set_defaults(func=cmd_supersede)
+
+    p_receipt = sub.add_parser("receipt", help="解析任务结果里的结构化回执 JSON，并可写入 Manager 锚点文件")
+    p_receipt.add_argument("task_id", nargs="?")
+    p_receipt.add_argument("--template", action="store_true", help="打印结构化回执 JSON 模板")
+    p_receipt.add_argument("--anchor", metavar="FILE", help="写回 markdown 锚点文件的 awf:receipt 区块（无则追加）")
+    p_receipt.add_argument("--json", action="store_true")
+    p_receipt.set_defaults(func=cmd_receipt)
 
     p_wait = sub.add_parser("wait", help="等待已派发任务完成并取结果")
     p_wait.add_argument("task_id")
