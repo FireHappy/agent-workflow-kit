@@ -53,6 +53,13 @@ import urllib.request
 
 VERSION = "0.1.0"
 CLIENTS = ("opencode", "dsh", "codex")
+# 适配层：规则对所有客户端一致，能力差异只在这里声明。
+# 能力缺口的处理方式是明确报错/探测，不能静默忽略（例如 Codex 没有会话标题）。
+CLIENT_CAPABILITIES = {
+    "opencode": {"title": True, "auto_start": True, "reply": True, "workspace_group": True},
+    "dsh": {"title": True, "auto_start": True, "reply": True, "workspace_group": True},
+    "codex": {"title": False, "auto_start": False, "reply": True, "workspace_group": False},
+}
 DEFAULT_STATE_DIR = Path(os.environ.get("AWF_PEER_HOME") or (Path.home() / ".agents" / ".awf-peer"))
 
 
@@ -224,6 +231,20 @@ def parse_target(value: str) -> tuple:
     if not session_id:
         raise PeerError("缺少 session_id")
     return client, session_id
+
+
+def client_capability(client: str, capability: str) -> bool:
+    return bool(CLIENT_CAPABILITIES.get(client, {}).get(capability))
+
+
+def require_title_capability(client: str) -> None:
+    """--title 对没有标题能力的客户端必须明确报错，不能静默丢弃。"""
+    if not client_capability(client, "title"):
+        supported = "、".join(name for name in CLIENTS if client_capability(name, "title"))
+        raise PeerError(
+            f"{client} 不支持修改会话标题（无标题能力）；--title 仅支持 {supported}。"
+            "请去掉 --title，或改用支持标题的客户端会话。"
+        )
 
 
 def detect_caller() -> str:
@@ -2020,6 +2041,10 @@ def codex_finalize(task: dict) -> None:
 
 def dispatch(client: str, session_id: str, project: str, message: str,
              title: Optional[str] = None) -> dict:
+    if client not in CLIENTS:
+        raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
+    if title:
+        require_title_capability(client)
     task = {
         "task_id": new_task_id(),
         "client": client,
@@ -2040,8 +2065,6 @@ def dispatch(client: str, session_id: str, project: str, message: str,
         codex_send(task, message)
     elif client == "dsh":
         dsh_send(task, message)
-    else:
-        raise PeerError(f"不支持的客户端：{client}")
     save_task(task)
     return task
 
@@ -2478,6 +2501,13 @@ def cmd_send(args) -> int:
                 reply_target = detect_caller_session()
         except PeerError as error:
             raise PeerError(f"回传目标无效：{error}")
+    if reply_target is None:
+        print(
+            "awf-peer: 未识别到发起会话（缺少 DSH/OpenCode/Codex 会话环境变量）；"
+            "本次不会自动回传结果。可用 --reply-to <client>:<session_id> 指定，"
+            "或传 --no-reply 明确关闭。",
+            file=sys.stderr,
+        )
     if selected:
         task["worker"] = args.worker
         task["selected_by"] = selected.get("selected_by")
@@ -2605,7 +2635,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
-    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode；Codex 无标题概念）")
+    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode；Codex 无标题能力会明确报错）")
     p_send.add_argument("--json", action="store_true")
     p_send.set_defaults(func=cmd_send)
 

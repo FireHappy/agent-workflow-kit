@@ -70,7 +70,7 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
   - DSH：GUI Web RPC（自动发现端口 + 凭证自签 cookie；`session/list`、`session/page`、`session/prompt`）
   - Codex：`codex exec resume` + `~/.codex/sessions` 读取，结果从 `-o` 文件返回
 - 客户端自启：`send --worker` 解析目标客户端失败时，DSH（打开 App）/ OpenCode（`opencode service start`）默认自动启动并轮询就绪（默认 45s）后继续查找；只对支持启动的客户端生效且每次选派只启动一次。`AWF_PEER_AUTOSTART=0` 关闭，`AWF_PEER_START_TIMEOUT` 调等待，`AWF_PEER_<CLIENT>_START_CMD` 覆盖启动命令；`list` 不启动客户端
-- 复用会话标题：`send --title "<新标题>"` 在发 prompt 前先更新被复用会话的标题（DSH `session/rename`、OpenCode patch session API；Codex 没有标题概念），`task.title` 会落盘。常驻 Worker 被拿来做新任务时用能说明用途的标题，后续按标题找才不会认错。
+- 复用会话标题：`send --title "<新标题>"` 在发 prompt 前先更新被复用会话的标题（DSH `session/rename`、OpenCode patch session API；Codex 没有标题能力，传 `--title` 会明确报错且不派发），`task.title` 会落盘。常驻 Worker 被拿来做新任务时用能说明用途的标题，后续按标题找才不会认错。
 - DSH 工作区归属：发送前用 `workspace/create` 校验目标会话是否在该项目的 DSH 项目工作区里；不在时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错并保持零 prompt（`DSH 会话 ... 是项目 ... 的「未分组」会话`）。不会直接改运行中的 `workspace.json`；请先在 DSH 把该会话加入工作区，或重启 DSH 让其归组后再派发。
 - 结果回传：`send` 默认把任务完成/失败/超时的结果（task_id、状态、摘要）回传到发起会话（自动识别 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID`）；`--reply-to <client>:<session>` 可覆盖，`--no-reply` 关闭。异步派发由 watcher 回传（`AWF_PEER_WATCH_TIMEOUT`，默认 3600s）；同一 task+状态幂等，只回发起会话，不误投同项目的其他会话
 - `send` 默认异步，`--wait` 同步；退出码：`0` 成功 / `1` 失败 / `2` 超时
@@ -90,6 +90,22 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 - **上下文超限自动重试一次**：`--wait` / `wait` 读到该回合 `CONTEXT_WINDOW_EXCEEDED`（context length 类错误）时，自动 `workspace/archiveSession` 归档旧会话 → 新建 `[awf]` 会话 → 改名 → 重发；仅重试一次，`task.overflow_retry` 记 `from` / `to` / `at`。
 - **未归组（ungrouped）**：会话 `cwd` 在项目里但不在 DSH 工作区 `sessionIds` 里。当前 DSH 没有把已有会话挂进工作区的 RPC（`session/create` 只在新建时 attach），所以池不选它、也不许改 `workspace.json`；列在 `ungrouped` 桶里。重启 DSH 时 bootstrap 会把这类 cwd 明确的会话归进对应工作区。
 - **已归档（archived）**：DSH `session/list` 仍会返回已归档会话且 `running=false`，但 `ArchivedSessionGate` 会让发给它的回合直接 `blocked`（不发模型请求、没有回复 —— DEV-253 实测）。所以池单列 `archived` 桶、**绝不选它**：判定读 DSH 自己的 `$DSH_HOME/storages/workspace.json` → `global.archivedSessionIds`（DSH 只在 `workspace/follow` 流里暴露归档集，没有 unary 查询 RPC）。要复用旧会话，先在 DSH 里取消归档（`workspace/unarchiveSession`）再派。`pool` 是只读查询（有池时一次幂等 `workspace/create` 取工作区，不登记任何会话），`skipped_self` 会排除当前会话自身。
+
+### 客户端能力矩阵（任意客户端、任意方向同一套规则）
+
+| 能力 | OpenCode | DSH | Codex |
+|---|---|---|---|
+| 已有会话派发 / wait / read | ✅ | ✅ | ✅ |
+| `--title` 会话标题 | ✅ | ✅ | ❌ 明确报错（落 task 前拒绝） |
+| `--worker` 时目标未开客户端自启 | ✅ `opencode service start` | ✅ 打开 App | 不适用（本地会话文件可读） |
+| 归入项目工作区 | project 按目录 | 必须已属于目标项目 DSH 工作区 | 按会话 cwd |
+| 结果回传发起会话 | ✅ prompt API | ✅ session/prompt | ✅ exec resume（异步） |
+| 四端工会同步 | ✅ | ✅ | ✅（另含 Claude Code） |
+
+- 以上规则不区分方向和发起方：OpenCode / DSH / Codex 任一方发起、派给任一方都走同一套标题、工作区、上下文占用、繁忙等待、复用池与回传约束；不因发起方或目标客户端不同而跳过。
+- 能力差异走适配层并**显式报错**：Codex 无标题能力，`--title` 直接报错且不落 task；`claude:<session>` 不是 awf-peer 的会话目标，应走 `claude-run`，目标解析会明确报「不支持的客户端」。
+- 未识别到发起会话（缺 DSH/OpenCode/Codex 会话环境变量）时，`send` 在 stderr 警告本次不会自动回传；可用 `--reply-to` 指定或 `--no-reply` 明确关闭，不能静默跳过。
+- 任务结果只回发起会话（或 `--reply-to` 指定的会话），不按项目/标题找同名会话；跨客户端方向同样适用。“回传”是发给发起会话的普通消息，不是新派发任务。
 
 ## 二、Claude Code CLI：claude-run
 
@@ -138,6 +154,7 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 
 1. 先看目标项目的 `[awf]` 会话复用池：`"$DISPATCH/awf-peer" pool --project <目标目录>`。有 `idle` 就 `send --pool "<任务包正文>" --project <目标目录>` 自动复用（自动改名 `[awf] [派发者] [任务短标题]` + 派发）；不用手挑具体 session。
 2. 池里没有 idle（全部 running / claimed / 未归组 / 池空）：`send --pool` 在 `pool_total < 上限 5`（未归档 [awf] 会话总数）时自动在项目工作区新建 `[awf]` 会话并派发；只有未归档池已满 5 才按 `--pool-wait`（默认 300s）等空闲复用（满 5 且只剩 ungrouped → blocked）。不要占用 running 会话。超时后看回执里的候选。**Worker 忙就等**，不因 busy 转 `default-worker`；只有 Manager 在目标项目没有任何专属 Worker、需求与现有 Worker 无关时才走 `default-worker` 兜底。上下文过长（ctx 到回收线）的 idle 会先归档再在项目工作区新建 `[awf]` 会话（计入上限 5）；派发遇到上下文超限错误会自动归档重建并重试一次。
+   - `awf register` 会把工会项目自动同步到 DSH / OpenCode / Codex / Claude Code 的项目表（缺的补，已有的不删；`AWF_PROJECT_SYNC=0` 可关闭；也可 `awf sync-projects` 单独跑）。
 3. 只想找标题匹配的常驻 Worker 时，仍可 `list --project <目标目录>` + `send --worker <名称> --project <目标目录>`（按客户端优先级自动选绑定）。
 4. 没有常驻 Worker 时，在目标仓库里用一次性 CLI（`claude-run -C <目标目录>` 或 `codex-run -C <目标目录>`）执行，不要直接在当前会话改目标仓库。
 5. 需要写代码时默认用独立 worktree/分支或在目标项目自己的会话中执行；派发方只做验收，不代写。

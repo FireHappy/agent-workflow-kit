@@ -73,7 +73,8 @@
 - **Worker 路由优先级**：OpenCode 发起 → OpenCode → DSH → Codex；DSH 发起 → DSH → OpenCode → Codex；其他来源 → DSH → OpenCode → Codex；Codex 永远最低。按 `--project` 过滤并优先空闲会话，同一 Worker 只选一个客户端绑定执行。
 - **一次性回退**：没有常驻 Worker 时，用同技能 `scripts/claude-run`（Claude Code CLI）或 `scripts/codex-run`（Codex CLI，含读图/第二意见）在目标目录执行；默认只读，写操作显式 `--write`。
 - **客户端自启**：`send --worker` 解析目标客户端失败时，DSH / OpenCode 默认自动启动（DSH 打开 App，OpenCode `opencode service start`）并轮询就绪后继续查找；每个客户端每次选派只尝试一次，`AWF_PEER_AUTOSTART=0` 关闭、`AWF_PEER_START_TIMEOUT`（默认 45s）控制等待，`list` 保持只读不启动。
-- **复用会话标题**：`send --title "<新标题>"` 在发 prompt 前更新被复用的 DSH / OpenCode 会话标题（DSH `session/rename`，OpenCode patch session API），`task.title` 落盘；Codex 没有标题概念。派发常量 Worker 时用一个说清任务用途的标题，避免后续按标题匹配找错会话。
+- **复用会话标题**：`send --title "<新标题>"` 在发 prompt 前更新被复用的 DSH / OpenCode 会话标题（DSH `session/rename`，OpenCode patch session API），`task.title` 落盘；Codex 没有标题能力，传 `--title` 会明确报错且不派发。派发常量 Worker 时用一个说清任务用途的标题，避免后续按标题匹配找错会话。
+- **客户端能力适配（任意方向一致）**：OpenCode / DSH / Codex 任一方发起、派给任一方都遵守同一套标题、工作区、回传等规则，不因方向放宽；能力差异集中在 `CLIENT_CAPABILITIES`，缺能力（如 Codex 无标题、`claude:` 非 awf-peer 目标）明确报错/探测，不能静默跳过。未识别到发起会话会警告不会自动回传，可用 `--reply-to` 指定或 `--no-reply` 关闭。
 - **DSH 工作区归属**：DSH 发送前用 `workspace/create` RPC 校验会话确实属于 `--project` 的项目工作区；不在时尝试 `workspace/attachSession`，不支持该 RPC 就明确报「未分组」阻断并保持零 prompt，不直接写运行中的 `workspace.json`。这层是「工会项目 → 客户端工作区」映射的消费侧校验，项目工作区存在不等于会话已归属。
 - **结果回传**：`send` 默认把任务的完成/失败/超时结果（task_id、状态、摘要）回传到发起会话，发起方自动从 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID` 识别，`--reply-to` 可覆盖、`--no-reply` 关闭；异步派发也会起 watcher 回传（默认监听 3600s，`AWF_PEER_WATCH_TIMEOUT`）。回传只发发起会话，同一 task+状态幂等去重，失败/超时也不会误投给同项目其他会话。
 - **验收**：派发方自己核验 `git status` / `git diff`、测试/构建输出与产出文件；不把“已送达/已入队”当“已完成”。
