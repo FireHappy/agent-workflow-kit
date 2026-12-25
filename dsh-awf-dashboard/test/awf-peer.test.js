@@ -102,7 +102,15 @@ if args[:2] == ["api", "get"] and args[2].split("?")[0] == "/api/session":
     if q.get("archived"):
         want = q["archived"][0] == "true"
         rows = [r for r in rows if bool((r.get("time") or {}).get("archived")) == want]
-    print(json.dumps({"data": rows}))
+    limit = int((q.get("limit") or ["100"])[0])
+    cursor = (q.get("cursor") or [""])[0]
+    start = 0
+    if cursor.startswith("idx:"):
+        start = int(cursor.split(":", 1)[1])
+    page = rows[start:start + limit]
+    next_offset = start + limit
+    next_cursor = ("idx:" + str(next_offset)) if next_offset < len(rows) else ""
+    print(json.dumps({"data": page, "cursor": {"previous": "idx:" + str(start), "next": next_cursor}}))
     sys.exit(0)
 if args[:2] == ["api", "get"] and args[2].startswith("/api/experimental/session/") and args[2].endswith("/context/usage"):
     sid = args[2].split("/")[4]
@@ -1972,6 +1980,37 @@ test('awf-peer: OpenCode 池满 5 全忙等待不新建；idle 上下文过线�
     assert.equal(live.length, 1)
     assert.equal(live[0].id, body2.session_id)
     assert.equal(live[0].title, '[awf] [tester] [过线任务]')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: OpenCode 池跨页（cursor 为 {previous,next} 对象，>200 会话时查到第二页）', async () => {
+  const fixture = await makeFixture()
+  try {
+    const pdir = realpathSync(fixture.project)
+    const st = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    st.sessions = []
+    for (let i = 0; i < 204; i++) {
+      st.sessions.push({
+        id: 'ses_page_plain_' + i, title: '普通 ' + i, directory: pdir,
+        time: { created: 100, updated: i },
+      })
+    }
+    st.sessions.push({
+      id: 'ses_page_awf', title: '[awf] [im] [第二页]', directory: pdir,
+      time: { created: 100, updated: 50000 },
+    })
+    st.active = {}
+    st.context_usage = {}
+    writeFileSync(fixture.ocState, JSON.stringify(st))
+    const env = { ...fixture.env, OPENCODE_SESSION_ID: 'ses_page_self' }
+    const pool = await runPeer(['pool', '--client', 'opencode', '--project', fixture.project, '--json'], env, fixture.project)
+    assert.equal(pool.code, 0, pool.stderr)
+    const snap = JSON.parse(pool.stdout)
+    assert.equal(snap.pool_total, 1)
+    assert.deepEqual(snap.idle.map((s) => s.session_id), ['ses_page_awf'])
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

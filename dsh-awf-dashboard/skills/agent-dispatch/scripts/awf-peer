@@ -734,7 +734,13 @@ def opencode_session_rows(project: str) -> list:
             seen.add(session_id)
             rows.append(row)
             fresh += 1
-        next_cursor = raw.get("cursor") if isinstance(raw, dict) else None
+        next_cursor = ""
+        if isinstance(raw, dict):
+            cursor_value = raw.get("cursor")
+            if isinstance(cursor_value, dict):
+                next_cursor = cursor_value.get("next") or ""
+            elif isinstance(cursor_value, str):
+                next_cursor = cursor_value
         if not next_cursor or next_cursor == cursor or not fresh:
             break
         cursor = str(next_cursor)
