@@ -69,15 +69,15 @@
 
 派发统一收口到一个技能 `agent-dispatch`，不再维护票据、G1–G4 门、必报点或会话池。
 
-- **优先已有会话 / Worker**：`scripts/awf-peer` 直接向本机已在运行的 OpenCode / DSH / Codex 会话派发；会话保持独立，不合并、不复制历史。
-- **Worker 路由优先级**：OpenCode 发起 → OpenCode → DSH → Codex；DSH 发起 → DSH → OpenCode → Codex；其他来源 → DSH → OpenCode → Codex；Codex 永远最低。按 `--project` 过滤并优先空闲会话，同一 Worker 只选一个客户端绑定执行。
+- **优先已有会话 / Worker**：`scripts/awf-peer` 直接向本机已在运行的 OpenCode / DSH / Codex / Claude Code 会话派发（Claude Code 为 `claude --bg` 后台会话）；会话保持独立，不合并、不复制历史。
+- **Worker 路由优先级**：OpenCode 发起 → OpenCode → DSH → Codex → Claude Code；DSH 发起 → DSH → OpenCode → Codex → Claude Code；Claude Code 发起 → Claude Code → DSH → OpenCode → Codex；其他来源 → DSH → OpenCode → Codex → Claude Code。按 `--project` 过滤并优先空闲会话，同一 Worker 只选一个客户端绑定执行。
 - **一次性回退**：没有常驻 Worker 时，用同技能 `scripts/claude-run`（Claude Code CLI）或 `scripts/codex-run`（Codex CLI，含读图/第二意见）在目标目录执行；默认只读，写操作显式 `--write`。
 - **客户端自启**：`send --worker` 解析目标客户端失败时，DSH / OpenCode 默认自动启动（DSH 打开 App，OpenCode `opencode service start`）并轮询就绪后继续查找；每个客户端每次选派只尝试一次，`AWF_PEER_AUTOSTART=0` 关闭、`AWF_PEER_START_TIMEOUT`（默认 45s）控制等待，`list` 保持只读不启动。
 - **复用会话标题**：`send --title "<新标题>"` 在发 prompt 前更新被复用会话的标题（DSH `session/rename`、OpenCode `PATCH /api/session/{id}`、Codex `codex app-server` 的 `thread/name/set`），`task.title` 落盘。派发常量 Worker 时用一个说清任务用途的标题，避免后续按标题匹配找错会话。
-- **客户端能力适配（任意方向一致）**：OpenCode / DSH / Codex 任一方发起、派给任一方都遵守同一套标题、工作区、繁忙等待与回传约束，不因方向放宽；各客户端的差异集中在 `CLIENT_CAPABILITIES` 适配层（标题、池、上下文、归档各有对应 API）；缺能力或探测失败时明确报错，不能静默跳过。**项目级 `[awf]` 复用池 / 上限 5（per (client, project) 各 5，独立计数，不合并跨客户端总池）/ 上下文健康 / 超限归档重建对 DSH / OpenCode / Codex 三端均已适配**（`pool --client <客户端>`）。未识别到发起会话会警告不会自动回传，可用 `--reply-to` 指定或 `--no-reply` 关闭。
-- **派发前项目归属校验**：DSH 要求会话必须属于目标项目工作区；OpenCode 按会话 `directory`、Codex 按 rollout `cwd` / `runtime_workspace_roots` 在派发前确认属于 `--project`，不属于就直接报错且不派发（`--worker` / `--pool` 的列表筛选不能替代这一步）。
+- **客户端能力适配（任意方向一致）**：OpenCode / DSH / Codex / Claude Code 任一方发起、派给任一方都遵守同一套标题、工作区、繁忙等待与回传约束，不因方向放宽；各客户端的差异集中在 `CLIENT_CAPABILITIES` 适配层（标题、池、上下文、归档各有对应 API）；缺能力或探测失败时明确报错，不能静默跳过。**项目级 `[awf]` 复用池 / 上限 5（per (client, project) 各 5，独立计数，不合并跨客户端总池）/ 上下文健康 / 超限归档重建对 DSH / OpenCode / Codex / Claude Code 四端均已适配**（`pool --client <客户端>`）；Claude Code 的 `reply=False`（CLI 不能向运行中会话追加消息）与无原生归档、估算上下文等边界见 `agent-dispatch/SKILL.md`「客户端能力矩阵」。未识别到发起会话会警告不会自动回传，可用 `--reply-to` 指定或 `--no-reply` 关闭。
+- **派发前项目归属校验**：DSH 要求会话必须属于目标项目工作区；OpenCode 按会话 `directory`、Codex 按 rollout `cwd` / `runtime_workspace_roots`、Claude Code 按转录 `cwd` 在派发前确认属于 `--project`，不属于就直接报错且不派发（`--worker` / `--pool` 的列表筛选不能替代这一步）。
 - **DSH 工作区归属**：DSH 发送前用 `workspace/create` RPC 校验会话确实属于 `--project` 的项目工作区；不在时尝试 `workspace/attachSession`，不支持该 RPC 就明确报「未分组」阻断并保持零 prompt，不直接写运行中的 `workspace.json`。这层是「工会项目 → 客户端工作区」映射的消费侧校验，项目工作区存在不等于会话已归属。
-- **结果回传**：`send` 默认把任务的完成/失败/超时结果（task_id、状态、摘要）回传到发起会话，发起方自动从 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID` 识别，`--reply-to` 可覆盖、`--no-reply` 关闭；异步派发也会起 watcher 回传（默认监听 3600s，`AWF_PEER_WATCH_TIMEOUT`）。回传只发发起会话，同一 task+状态幂等去重，失败/超时也不会误投给同项目其他会话。
+- **结果回传**：`send` 默认把任务的完成/失败/超时结果（task_id、状态、摘要）回传到发起会话，发起方自动从 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID` 识别（Claude Code 的 `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID` 也能识别，但 Claude CLI 不能向运行中会话追加消息 —— 发起方必须 `--no-reply` 并用 `--wait` / `wait` 取结果），`--reply-to` 可覆盖、`--no-reply` 关闭；异步派发也会起 watcher 回传（默认监听 3600s，`AWF_PEER_WATCH_TIMEOUT`）。回传只发发起会话，同一 task+状态幂等去重，失败/超时也不会误投给同项目其他会话。
 - **验收**：派发方自己核验 `git status` / `git diff`、测试/构建输出与产出文件；不把“已送达/已入队”当“已完成”。
 - **工具自包含**：脚本随 `agent-dispatch` 技能分发，不写进项目；项目内不生成派发器副本。
 

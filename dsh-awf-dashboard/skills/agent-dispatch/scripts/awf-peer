@@ -2,9 +2,9 @@
 """awf-peer — 轻量跨客户端会话派发（v0）
 
 不做票据、G1-G4 门禁或回执协议，直接从 CLI 把任务发进已在运行的
-OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消息。
+OpenCode / DSH / Codex / Claude Code 会话，并可按 task_id 等待结果或读取最近消息。
 
-  awf-peer list [--project DIR] [--client opencode|dsh|codex] [--json]
+  awf-peer list [--project DIR] [--client opencode|dsh|codex|claude] [--json]
   awf-peer pool [--project DIR] [--json]                # 查看项目级 [awf] 会话复用池（含 ctx%）
   awf-peer send --pool "任务内容" [--project DIR] [--sender NAME] [--title "新标题"] [--pool-wait 秒]
   awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
@@ -17,7 +17,8 @@ OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消
 状态保存在 ~/.agents/.awf-peer/（可用 AWF_PEER_HOME 覆盖）。
 
 项目级 [awf] 会话复用池（DEV-253 / DEV-005）：`send --pool` 在「cwd=目标项目、
-标题以 [awf] 开头、已归入项目 DSH 工作区组」的 DSH 会话里自动挑一个 idle 的复用，
+标题以 [awf] 开头」的目标客户端会话里自动挑一个 idle 的复用（DSH 还需已归入
+项目工作区组；Claude Code 的归档是 awf-peer 本地记账），
 改名 `[awf] [派发者] [任务短标题]` 后派发；running 的会话一律不占用。上下文占用
 达到回收线（默认 80%）或预计用量+任务包超安全余量的 idle 会先归档退役再新建；
 池超过上限（默认 5）时先归档过线/最旧的 idle；全 busy 但未归档池未满 5 时自动新建一个
@@ -52,13 +53,16 @@ import urllib.parse
 import urllib.request
 
 VERSION = "0.1.0"
-CLIENTS = ("opencode", "dsh", "codex")
+CLIENTS = ("opencode", "dsh", "codex", "claude")
 # 适配层：规则对所有客户端一致，能力差异只在这里声明。
 # 能力缺口的处理方式是明确报错/探测，不能静默忽略（例如 Codex 没有会话标题）。
 CLIENT_CAPABILITIES = {
     "opencode": {"title": True, "auto_start": True, "reply": True, "workspace_group": True},
     "dsh": {"title": True, "auto_start": True, "reply": True, "workspace_group": True},
     "codex": {"title": True, "auto_start": False, "reply": True, "workspace_group": False},
+    # Claude Code CLI 无「向运行中会话追加消息」的接口：reply=False 是能力边界，
+    # 调用方必须用 --no-reply + --wait / awf-peer wait 取结果（见 SKILL）。
+    "claude": {"title": True, "auto_start": False, "reply": False, "workspace_group": False},
 }
 DEFAULT_STATE_DIR = Path(os.environ.get("AWF_PEER_HOME") or (Path.home() / ".agents" / ".awf-peer"))
 
@@ -225,11 +229,15 @@ def assert_session_in_project(client: str, project: str, session_id: str) -> Non
             return
     elif client == "codex":
         sessions = codex_list(project, 100000)
+    elif client == "claude":
+        sessions = claude_list(project, 100000)
     else:
         return
-    if client == "codex" and any(session.get("session_id") == session_id for session in sessions):
+    if client in ("codex", "claude") and any(
+        session.get("session_id") == session_id for session in sessions
+    ):
         return
-    label = {"opencode": "OpenCode", "codex": "Codex"}.get(client, client)
+    label = {"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code"}.get(client, client)
     raise PeerError(
         f"{label} 会话 {session_id} 不属于项目 {project}（按会话目录 / cwd 过滤）；"
         "拒绝跨项目派发。请用 `awf-peer list --project` 查看该项目的会话。"
@@ -253,7 +261,10 @@ def read_log_tail(path: Optional[str], limit: int = 2000) -> str:
 
 def parse_target(value: str) -> tuple:
     if ":" not in value:
-        raise PeerError("目标格式应为 <client>:<session_id>，例如 opencode:ses_xxx / dsh:session-xxx / codex:<uuid>")
+        raise PeerError(
+            "目标格式应为 <client>:<session_id>，例如 opencode:ses_xxx / dsh:session-xxx / "
+            "codex:<uuid> / claude:<uuid>"
+        )
     client, session_id = value.split(":", 1)
     client = client.strip().lower()
     session_id = session_id.strip()
@@ -289,6 +300,9 @@ def detect_caller() -> str:
         return "dsh"
     if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"):
         return "codex"
+    if (os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+            or os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")):
+        return "claude"
     return ""
 
 
@@ -305,6 +319,10 @@ def detect_caller_session() -> Optional[dict]:
         session_id = os.environ.get("DSH_SESSION_ID", "")
     elif caller == "codex":
         session_id = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID") or ""
+    elif caller == "claude":
+        session_id = (
+            os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+        )
     else:
         session_id = ""
     if caller and session_id.strip():
@@ -313,8 +331,8 @@ def detect_caller_session() -> Optional[dict]:
 
 
 def client_priority(caller: str) -> list:
-    """轻量路由优先级：OpenCode 发起优先 OpenCode，其次 DSH、Codex；
-    其他来源（或无法判断）按在线可用的 DSH → OpenCode → Codex 顺序。"""
+    """轻量路由优先级：发起客户端优先，余下按 DSH → OpenCode → Codex → Claude Code；
+    可用 AWF_PEER_PRIORITY 覆盖。"""
     override = os.environ.get("AWF_PEER_PRIORITY", "").strip().lower()
     if override:
         order = [part.strip() for part in override.split(",") if part.strip() in CLIENTS]
@@ -324,10 +342,12 @@ def client_priority(caller: str) -> list:
                     order.append(client)
             return order
     if caller == "opencode":
-        return ["opencode", "dsh", "codex"]
+        return ["opencode", "dsh", "codex", "claude"]
     if caller == "dsh":
-        return ["dsh", "opencode", "codex"]
-    return ["dsh", "opencode", "codex"]
+        return ["dsh", "opencode", "codex", "claude"]
+    if caller == "claude":
+        return ["claude", "dsh", "opencode", "codex"]
+    return ["dsh", "opencode", "codex", "claude"]
 
 
 def worker_title_matches(session: dict, worker: str) -> bool:
@@ -430,6 +450,8 @@ def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
                 sessions = dsh_list(project, limit)
             elif client == "codex":
                 sessions = codex_list(project, limit)
+            elif client == "claude":
+                sessions = claude_list(project, limit)
             else:
                 continue
         except PeerError as error:
@@ -444,8 +466,12 @@ def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
             try:
                 if client == "opencode":
                     sessions = opencode_list(project, limit)
-                else:
+                elif client == "dsh":
                     sessions = dsh_list(project, limit)
+                elif client == "codex":
+                    sessions = codex_list(project, limit)
+                else:
+                    sessions = claude_list(project, limit)
             except PeerError as retry_error:
                 warnings.append(f"{client}: {error}；启动后仍失败：{retry_error}")
                 continue
@@ -1793,6 +1819,8 @@ def pool_snapshot_for(client: str, project: str, message: str = "") -> dict:
         snapshot = opencode_pool_snapshot(project, message)
     elif client == "codex":
         snapshot = codex_pool_snapshot(project, message)
+    elif client == "claude":
+        snapshot = claude_pool_snapshot(project, message)
     else:
         raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
     snapshot["client"] = client
@@ -1808,6 +1836,8 @@ def pool_archive_for(client: str, project: str, session_id: str) -> None:
         opencode_archive_session(project, session_id)
     elif client == "codex":
         codex_archive_session(session_id)
+    elif client == "claude":
+        claude_archive_session(project, session_id)
     else:
         raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
 
@@ -1821,6 +1851,8 @@ def pool_create_for(client: str, project: str, snapshot: dict, title: str) -> st
         return opencode_create_session(project, title)
     if client == "codex":
         return codex_create_session(project, title)
+    if client == "claude":
+        return claude_create_session(project, title)
     raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
 
 
@@ -1847,13 +1879,21 @@ def pool_running_now(client: str, project: str, session_id: str) -> bool:
         except PeerError:
             return False
         return codex_status(path) == "running"
+    if client == "claude":
+        try:
+            entry = claude_agent_for_session(session_id)
+        except PeerError:
+            return False
+        return claude_agent_is_busy(entry)
     return False
 
 
 def pool_no_idle_message(snapshot: dict) -> str:
     project = snapshot.get("project") or ""
     client = snapshot.get("client") or "dsh"
-    label = {"dsh": "DSH", "opencode": "OpenCode", "codex": "Codex"}.get(client, client)
+    label = {
+        "dsh": "DSH", "opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code",
+    }.get(client, client)
     if not snapshot.get("pool_total"):
         return (
             f"项目 {project} 没有 [awf] 会话池（cwd=该项目、标题以 [awf] 开头的 {label} 会话 0 个）。"
@@ -1884,8 +1924,12 @@ def pool_no_idle_message(snapshot: dict) -> str:
             parts.append("已归档（DSH ArchivedSessionGate 会让其回合 blocked，不参与复用；需要的话先在 DSH 取消归档）：")
         elif client == "opencode":
             parts.append("已归档（不参与复用；需要的话先在 OpenCode 取消归档）：")
-        else:
+        elif client == "codex":
             parts.append("已归档（不参与复用；需要的话先在 Codex 取消归档）：")
+        else:
+            parts.append(
+                "已归档（Claude Code 无原生归档；awf-peer 本地记账退役，转录保留但不参与复用）："
+            )
         for item in archived_items[:10]:
             parts.append("- %s [archived] %s" % (
                 item.get("session_id"), short_text(item.get("title"), 60),
@@ -2629,6 +2673,548 @@ def codex_finalize(task: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Claude Code（DEV-260：bg 会话作为 awf-peer 会话目标，无原生归档接口）
+# ---------------------------------------------------------------------------
+
+CLAUDE_DEFAULT_CONTEXT_WINDOW = 200_000
+CLAUDE_LARGE_CONTEXT_WINDOW = 1_000_000
+
+
+def claude_bin() -> str:
+    return os.environ.get("AWF_CLAUDE_BIN") or shutil.which("claude") or "claude"
+
+
+def claude_config_dir() -> Path:
+    return Path(
+        os.environ.get("AWF_CLAUDE_HOME")
+        or os.environ.get("CLAUDE_CONFIG_DIR")
+        or (Path.home() / ".claude")
+    )
+
+
+def claude_transcript_files() -> list:
+    """~/.claude/projects/<encoded-cwd>/<session>.jsonl（只扫顶层会话转录）。"""
+    projects = claude_config_dir() / "projects"
+    if not projects.is_dir():
+        return []
+    files = [path for path in projects.glob("*/*.jsonl") if path.is_file()]
+    files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    return files
+
+
+def claude_agent_entries() -> list:
+    """`claude agents --json --all`：活跃 + 已停止/失败的后台会话。"""
+    raw = run_json_command(
+        [claude_bin(), "agents", "--json", "--all"], os.getcwd(), timeout=30,
+    )
+    if isinstance(raw, dict):
+        raw = raw.get("sessions") or raw.get("agents") or raw.get("data") or []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def claude_agent_index() -> dict:
+    """sessionId（完整 UUID）→ agents 行；短 id 不能可靠区分，统一用完整 sessionId。"""
+    result = {}
+    for item in claude_agent_entries():
+        session_id = str(item.get("sessionId") or item.get("session_id") or "")
+        if session_id:
+            result[session_id] = item
+    return result
+
+
+def claude_agent_is_busy(entry) -> bool:
+    return isinstance(entry, dict) and str(entry.get("status") or "").lower() in ("busy", "running")
+
+
+def claude_agent_for_session(session_id: str):
+    for entry in claude_agent_entries():
+        if str(entry.get("sessionId") or entry.get("session_id") or "") == session_id:
+            return entry
+        if str(entry.get("id") or "") == session_id:
+            return entry
+    return None
+
+
+def claude_transcript_meta(path: Path) -> Optional[dict]:
+    """流式扫一遍转录，取 cwd、标题（explicit > agent name > slug）、最后 usage。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    meta = {
+        "session_id": path.stem,
+        "cwd": "",
+        "title": "",
+        "updated_at": int(stat.st_mtime * 1000),
+        "path": str(path),
+        "model": "",
+        "usage_tokens": None,
+    }
+    custom_title = ""
+    agent_name = ""
+    slug = ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                cwd = record.get("cwd")
+                if cwd and not meta["cwd"]:
+                    meta["cwd"] = str(cwd)
+                if record.get("slug"):
+                    slug = str(record["slug"])
+                record_type = record.get("type")
+                if record_type == "custom-title":
+                    value = str(record.get("customTitle") or "").strip()
+                    if value:
+                        custom_title = value
+                elif record_type == "agent-name":
+                    value = str(record.get("agentName") or "").strip()
+                    if value:
+                        agent_name = value
+                elif record_type == "assistant":
+                    message = record.get("message")
+                    if not isinstance(message, dict):
+                        continue
+                    model = message.get("model")
+                    if model:
+                        meta["model"] = str(model)
+                    usage = message.get("usage")
+                    if isinstance(usage, dict):
+                        tokens = 0
+                        for key in (
+                            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                        ):
+                            try:
+                                tokens += int(usage.get(key) or 0)
+                            except (TypeError, ValueError):
+                                continue
+                        if tokens > 0:
+                            meta["usage_tokens"] = tokens
+    except OSError:
+        return None
+    meta["title"] = custom_title or agent_name or slug or ""
+    return meta
+
+
+def claude_session_rows(project: str) -> list:
+    """cwd 属于 project 的 Claude Code 顶层会话行；同一 session 多个文件取最新。"""
+    rows = {}
+    for path in claude_transcript_files():
+        meta = claude_transcript_meta(path)
+        if not meta or not path_in_project(meta.get("cwd"), project):
+            continue
+        session_id = meta["session_id"]
+        existing = rows.get(session_id)
+        if existing and (existing.get("updated_at") or 0) >= (meta.get("updated_at") or 0):
+            continue
+        rows[session_id] = meta
+    return sorted(rows.values(), key=lambda row: row.get("updated_at") or 0, reverse=True)
+
+
+def claude_session_path(session_id: str) -> Path:
+    """支持完整 sessionId、agents 的短 id，或唯一的 >=8 位前缀。"""
+    sid = str(session_id or "").strip()
+    if not sid:
+        raise PeerError("缺少 Claude Code 会话 ID")
+    files = claude_transcript_files()
+    for path in files:
+        if path.stem == sid:
+            return path
+    try:
+        entries = claude_agent_entries()
+    except PeerError:
+        entries = []
+    for entry in entries:
+        if str(entry.get("id") or "") == sid or str(entry.get("sessionId") or "") == sid:
+            full = str(entry.get("sessionId") or "")
+            for path in files:
+                if path.stem == full:
+                    return path
+    matches = [path for path in files if len(sid) >= 8 and path.stem.startswith(sid)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise PeerError(f"Claude Code 会话 ID 前缀 {sid} 不唯一，请给完整 sessionId")
+    raise PeerError(f"Claude Code 会话 {session_id} 不存在（~/.claude/projects/ 下没有 transcript）")
+
+
+def claude_context_window(model) -> int:
+    """Claude 转录没有 contextWindow 字段：模型名启发式 + AWF_CLAUDE_CONTEXT_WINDOW 覆盖。
+
+    常规 claude-* 视为 200k；[1m] 或 CLI 不认识的模型按 Claude CLI 的假设 1M。
+    结果在 context_state 中带 estimated=True 标注，不冒充服务端实测值。
+    """
+    raw = os.environ.get("AWF_CLAUDE_CONTEXT_WINDOW", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    text = str(model or "").lower()
+    if "[1m]" in text:
+        return CLAUDE_LARGE_CONTEXT_WINDOW
+    if text.startswith("claude"):
+        return CLAUDE_DEFAULT_CONTEXT_WINDOW
+    return CLAUDE_LARGE_CONTEXT_WINDOW
+
+
+def claude_context_state(meta: dict, settings: dict, message: str = ""):
+    tokens = meta.get("usage_tokens")
+    if not isinstance(tokens, int) or tokens <= 0:
+        return None
+    pressure = {
+        "pressureTokens": tokens,
+        "projectedTokens": tokens,
+        "contextWindow": claude_context_window(meta.get("model")),
+    }
+    result = context_state(pressure, settings, message)
+    result["estimated"] = True
+    return result
+
+
+def _claude_message_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    texts = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text"):
+            text = part.get("text")
+            if text:
+                texts.append(str(text))
+    return "\n".join(texts).strip()
+
+
+def claude_messages_from_path(path: Path, last: int = 5) -> list:
+    messages = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict) or record.get("isSidechain"):
+                    continue
+                if record.get("type") not in ("user", "assistant"):
+                    continue
+                message = record.get("message")
+                if not isinstance(message, dict):
+                    continue
+                text = _claude_message_text(message)
+                if not text:
+                    continue
+                item = {
+                    "role": message.get("role") or record.get("type"),
+                    "text": text,
+                    "time": record.get("timestamp") or "",
+                }
+                if record.get("isApiErrorMessage"):
+                    item["error"] = True
+                messages.append(item)
+    except OSError as error:
+        raise PeerError(f"读取 Claude Code 会话转录失败：{error}")
+    last = int(last or 0)
+    return messages[-last:] if last > 0 else messages
+
+
+def claude_messages(project: str, session_id: str, last: int = 5) -> list:
+    path = claude_session_path(session_id)
+    meta = claude_transcript_meta(path)
+    if not meta or not path_in_project(meta.get("cwd"), project):
+        raise PeerError(f"Claude Code 会话 {session_id} 不属于项目 {project}")
+    return claude_messages_from_path(path, last)
+
+
+def claude_list(project: str, limit: int) -> list:
+    rows = claude_session_rows(project)
+    agents = claude_agent_index()
+    settings = context_settings()
+    sessions = []
+    for row in rows[: max(0, int(limit))]:
+        session_id = row["session_id"]
+        entry = agents.get(session_id) or {}
+        item = {
+            "client": "claude",
+            "session_id": session_id,
+            "title": row.get("title") or "(untitled)",
+            "status": "running" if claude_agent_is_busy(entry) else "idle",
+            "updated_at": row.get("updated_at") or 0,
+            "directory": row.get("cwd") or "",
+        }
+        context = claude_context_state(row, settings)
+        if context is not None:
+            item["context"] = context
+            item["ctx_percent"] = context.get("percent")
+        sessions.append(item)
+    return sessions
+
+
+def claude_archived_path() -> Path:
+    return state_home() / "claude-archived.json"
+
+
+def claude_archived_session_ids() -> set:
+    path = claude_archived_path()
+    if not path.is_file():
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if isinstance(data, dict):
+        return set(str(key) for key in data.keys())
+    return set()
+
+
+def claude_run_cli(args: list, cwd: str, timeout: int = 30) -> str:
+    try:
+        proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise PeerError(f"找不到命令：{args[0]}")
+    except subprocess.TimeoutExpired:
+        raise PeerError(f"Claude CLI 命令超时：{' '.join(args[:3])}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise PeerError(f"Claude CLI 命令失败（{proc.returncode}）：{short_text(detail, 300)}")
+    return (proc.stdout or "").strip()
+
+
+def claude_stop_agent(entry: dict, cwd: str) -> None:
+    short = str(entry.get("id") or "")
+    if not short:
+        return
+    claude_run_cli([claude_bin(), "stop", short], cwd)
+
+
+def claude_send(task: dict, message: str) -> None:
+    project = task["project"]
+    path = claude_session_path(task["session_id"])
+    sid = path.stem
+    task["session_id"] = sid
+    baseline = claude_messages_from_path(path, 1000000)
+    assistant_vals = [item["text"] for item in baseline if item.get("role") == "assistant"]
+    entry = claude_agent_for_session(sid)
+    if entry and claude_agent_is_busy(entry):
+        raise PeerError(
+            f"Claude Code 会话 {sid} 正在运行（busy），awf-peer 不占用运行中的会话；请等待空闲后重试"
+        )
+    # 直接对仍在运行的 idle 会话 --resume 会复制出新 sessionId；必须先 stop 再
+    # --resume，才能在同一 session 上继续对话（已用真实 Claude CLI 验证）。
+    if entry and str(entry.get("state") or "") not in ("stopped", "failed"):
+        claude_stop_agent(entry, project)
+    args = [claude_bin(), "--bg", "--resume", sid]
+    if task.get("title"):
+        args.extend(["--name", str(task["title"])])
+    args.append(message)
+    log_path = str(state_home() / "logs" / (task["task_id"] + ".log"))
+    rc_path = str(state_home() / "logs" / (task["task_id"] + ".rc"))
+    pid = spawn_tracked(args, project, log_path, rc_path)
+    task.update({
+        "pid": pid,
+        "log_path": log_path,
+        "rc_path": rc_path,
+        "baseline": {
+            "message_count": len(baseline),
+            "last_assistant": assistant_vals[-1] if assistant_vals else "",
+            "sent_at": now_ms(),
+        },
+        "status": "running",
+    })
+
+
+def claude_finalize(task: dict) -> None:
+    sid = task["session_id"]
+    path = claude_session_path(sid)
+    baseline = task.get("baseline") if isinstance(task.get("baseline"), dict) else {}
+    try:
+        entry = claude_agent_for_session(sid)
+    except PeerError:
+        entry = None
+    try:
+        messages = claude_messages_from_path(path, 1000000)
+    except PeerError as error:
+        task["error"] = str(error)
+        task["status"] = "error"
+        return
+    baseline_count = int(baseline.get("message_count") or 0)
+    new_messages = messages[baseline_count:]
+    assistant = [
+        item for item in new_messages
+        if item.get("role") == "assistant" and item.get("text")
+    ]
+    errors = [
+        item for item in assistant
+        if item.get("error") or item["text"].lstrip().startswith("API Error:")
+    ]
+    if errors:
+        task["error"] = "Claude Code 执行失败：" + short_text(errors[-1]["text"], 2000)
+        task["status"] = "error"
+        return
+    if claude_agent_is_busy(entry):
+        task["status"] = "running"
+        return
+    if assistant:
+        task["result"] = assistant[-1]["text"]
+        task["status"] = "done"
+        return
+    proc_status, rc = process_state(task)
+    if proc_status == "running":
+        task["status"] = "running"
+        return
+    if proc_status == "exited" and rc not in (None, 0):
+        tail = read_log_tail(task.get("log_path")) or f"进程退出码 {rc}"
+        task["error"] = f"Claude Code 执行失败（退出码 {rc}）：{short_text(tail, 1000)}"
+        task["status"] = "error"
+        return
+    # `claude --bg` 的命令本身立即退出；给后台会话接管留一个启动窗口，
+    # 避免刚派发、agents 列表还没翻转 busy 时误判为「无输出」。
+    elapsed = now_ms() - int(baseline.get("sent_at") or task.get("created_at") or 0)
+    if elapsed < 5000:
+        task["status"] = "running"
+        return
+    task["error"] = (
+        "Claude Code 会话在发送后没有产生新的 assistant 输出"
+        "（可能未启动或会话已结束）；请用 `awf-peer read claude:" + sid + "` 查看转录"
+    )
+    task["status"] = "error"
+
+
+def claude_archive_session(project: str, session_id: str) -> None:
+    """Claude Code 无原生归档：stop + rm（转录保留）并在 awf-peer 本地记账不再复用。"""
+    try:
+        entry = claude_agent_for_session(session_id)
+    except PeerError:
+        entry = None
+    if entry and claude_agent_is_busy(entry):
+        raise PeerError(f"Claude Code 会话 {session_id} 正在运行（busy），不能归档")
+    if entry and entry.get("id"):
+        if str(entry.get("state") or "") not in ("stopped", "failed"):
+            claude_stop_agent(entry, project)
+        claude_run_cli([claude_bin(), "rm", str(entry["id"])], project)
+    archived = {}
+    path = claude_archived_path()
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                archived = loaded
+        except (OSError, ValueError):
+            archived = {}
+    archived[session_id] = now_ms()
+    atomic_write_json(path, archived)
+
+
+def claude_create_session(project: str, title: str) -> str:
+    """`claude --bg --name <title>` 建一个无 prompt 的 idle 后台会话，返回完整 sessionId。"""
+    try:
+        proc = subprocess.run(
+            [claude_bin(), "--bg", "--name", title],
+            cwd=project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+    except FileNotFoundError:
+        raise PeerError(f"找不到命令：{claude_bin()}")
+    except subprocess.TimeoutExpired:
+        raise PeerError("新建 Claude Code 后台会话超时")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise PeerError(
+            f"新建 Claude Code 后台会话失败（{proc.returncode}）：{short_text(detail, 300)}"
+        )
+    output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    match = re.search(r"backgrounded\s*[·•]\s*([0-9a-fA-F-]{8,})", output)
+    short = match.group(1) if match else ""
+    if short:
+        for entry in claude_agent_entries():
+            if str(entry.get("id") or "") == short or str(entry.get("sessionId") or "").startswith(short):
+                sid = str(entry.get("sessionId") or "")
+                if sid:
+                    return sid
+    raise PeerError(f"claude --bg --name 未返回可识别的会话 id：{short_text(output, 200)}")
+
+
+def claude_pool_snapshot(project: str, message: str = "") -> dict:
+    """Claude Code 项目级 [awf] 池：转录判 cwd/标题，agents busy 判 running，本地 JSON 记归档。"""
+    settings = context_settings()
+    snapshot = _pool_template(project, settings, "claude")
+    try:
+        rows = claude_session_rows(project)
+        agents = claude_agent_index()
+    except PeerError as error:
+        raise PeerError(f"Claude Code 会话列表读取失败：{error}")
+    claims = load_pool_claims()
+    claims_changed = False
+    for session_id in list(claims.keys()):
+        if not pool_claim_active(claims.get(session_id)):
+            claims.pop(session_id, None)
+            claims_changed = True
+    pool_rows = [row for row in rows if is_awf_title(row.get("title"))]
+    snapshot["pool_total"] = len(pool_rows)
+    if not pool_rows:
+        if claims_changed:
+            save_pool_claims(claims)
+        return snapshot
+    archived_ids = claude_archived_session_ids()
+    self_session = (
+        os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    )
+    for row in pool_rows:
+        session_id = str(row.get("session_id") or "")
+        title = str(row.get("title") or "")
+        updated_at = int(row.get("updated_at") or 0)
+        if session_id in archived_ids:
+            snapshot["archived"].append(_pool_entry_simple(session_id, title, updated_at, "archived"))
+            continue
+        if self_session and session_id == self_session:
+            snapshot["skipped_self"].append(
+                _pool_entry_simple(session_id, title, updated_at, "skipped_self")
+            )
+            continue
+        entry = agents.get(session_id) or {}
+        if claude_agent_is_busy(entry):
+            if session_id in claims:
+                claims.pop(session_id, None)
+                claims_changed = True
+            snapshot["running"].append(_pool_entry_simple(session_id, title, updated_at, "running"))
+        elif session_id in claims:
+            snapshot["claimed"].append(_pool_entry_simple(session_id, title, updated_at, "claimed"))
+        else:
+            snapshot["idle"].append(_pool_entry_simple(session_id, title, updated_at, "idle"))
+    if claims_changed:
+        save_pool_claims(claims)
+    for bucket in ("idle", "running", "claimed", "ungrouped", "archived", "skipped_self"):
+        snapshot[bucket].sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    snapshot["reusable_total"] = (
+        len(snapshot["idle"]) + len(snapshot["running"]) + len(snapshot["claimed"])
+    )
+    snapshot["pool_total"] = len(pool_rows) - len(snapshot["archived"])
+    snapshot["available"] = bool(snapshot["idle"])
+    by_id = {row["session_id"]: row for row in pool_rows}
+    for entry in snapshot["idle"]:
+        context = claude_context_state(by_id[entry["session_id"]], settings, message)
+        if context is not None:
+            entry["context"] = context
+    return snapshot
+
+
+# ---------------------------------------------------------------------------
 # 统一任务操作
 # ---------------------------------------------------------------------------
 
@@ -2640,6 +3226,8 @@ def send_task(client: str, task: dict, message: str) -> None:
         codex_send(task, message)
     elif client == "dsh":
         dsh_send(task, message)
+    elif client == "claude":
+        claude_send(task, message)
     else:
         raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
 
@@ -2652,6 +3240,9 @@ def dispatch(client: str, session_id: str, project: str, message: str,
         if not str(title).strip():
             raise PeerError("--title 不能为空；不修改标题请去掉 --title")
         require_title_capability(client)
+    if client == "claude":
+        # 支持完整 sessionId、agents 的短 id 或唯一前缀；落盘统一用完整 id。
+        session_id = claude_session_path(session_id).stem
     assert_session_in_project(client, project, session_id)
     task = {
         "task_id": new_task_id(),
@@ -2673,6 +3264,8 @@ def dispatch(client: str, session_id: str, project: str, message: str,
         codex_send(task, message)
     elif client == "dsh":
         dsh_send(task, message)
+    elif client == "claude":
+        claude_send(task, message)
     save_task(task)
     return task
 
@@ -2684,6 +3277,8 @@ def refresh_task(task: dict) -> dict:
         opencode_finalize(task)
     elif task.get("client") == "codex":
         codex_finalize(task)
+    elif task.get("client") == "claude":
+        claude_finalize(task)
     save_task(task)
     return task
 
@@ -2820,6 +3415,11 @@ def send_reply_to_caller(task: dict, reply: dict, text: str, status: str) -> Non
         reply["delivery"] = "codex-resume"
         reply["reply_pid"] = spawn_tracked(args, task.get("project") or os.getcwd(), log_path, rc_path)
         return
+    if client == "claude":
+        raise PeerError(
+            "Claude Code 会话不能接收 awf-peer 自动回传：Claude CLI 不能向运行中的会话追加消息。"
+            "请用 --no-reply + --wait，或稍后 `awf-peer wait <task_id>` 读取结果。"
+        )
     raise PeerError(f"不支持的客户端：{client}")
 
 
@@ -2930,6 +3530,8 @@ def cmd_list(args) -> int:
                 sessions.extend(dsh_list(project, args.limit))
             elif client == "codex":
                 sessions.extend(codex_list(project, args.limit))
+            elif client == "claude":
+                sessions.extend(claude_list(project, args.limit))
         except PeerError as error:
             warnings.append(f"{client}: {error}")
     for warning in warnings:
@@ -2951,6 +3553,8 @@ def cmd_read(args) -> int:
         messages = dsh_messages(project, session_id, args.last)
     elif client == "codex":
         messages = codex_messages(session_id, args.last)
+    elif client == "claude":
+        messages = claude_messages(project, session_id, args.last)
     else:
         raise PeerError(f"不支持的客户端：{client}")
     print_messages(messages, args.json)
@@ -3001,6 +3605,20 @@ def cmd_pool(args) -> int:
 
 def cmd_send(args) -> int:
     project = normalize_project(args.project)
+    if not args.no_reply:
+        try:
+            if args.reply_to:
+                pre_client = parse_target(args.reply_to)[0]
+            else:
+                pre_target = detect_caller_session()
+                pre_client = pre_target["client"] if pre_target else ""
+        except PeerError as error:
+            raise PeerError(f"回传目标无效：{error}")
+        if pre_client == "claude":
+            raise PeerError(
+                "发起会话是 Claude Code：Claude CLI 不能向运行中的会话追加消息，awf-peer 不做自动回传。"
+                "请传 --no-reply，并用 --wait --json 或 `awf-peer wait <task_id> --json` 取结果。"
+            )
     selected = None
     if args.worker and args.pool:
         raise PeerError("--worker 与 --pool 只能二选一：--worker 按 Worker 标题匹配，--pool 选项目级 [awf] 会话池")
@@ -3120,7 +3738,7 @@ def cmd_send(args) -> int:
             raise PeerError(f"回传目标无效：{error}")
     if reply_target is None and not args.no_reply:
         print(
-            "awf-peer: 未识别到发起会话（缺少 DSH/OpenCode/Codex 会话环境变量）；"
+            "awf-peer: 未识别到发起会话（缺少 DSH/OpenCode/Codex/Claude Code 会话环境变量）；"
             "本次不会自动回传结果。可用 --reply-to <client>:<session_id> 指定，"
             "或传 --no-reply 明确关闭。",
             file=sys.stderr,
@@ -3223,7 +3841,7 @@ def cmd_status(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="awf-peer",
-        description="轻量跨客户端会话派发：直接向 OpenCode / DSH / Codex 已有会话发任务并取结果。",
+        description="轻量跨客户端会话派发：直接向 OpenCode / DSH / Codex / Claude Code 已有会话发任务并取结果。",
     )
     parser.add_argument("--version", action="version", version="awf-peer " + VERSION)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3255,7 +3873,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
-    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode / Codex）")
+    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode / Codex / Claude Code）")
     p_send.add_argument("--json", action="store_true")
     p_send.set_defaults(func=cmd_send)
 

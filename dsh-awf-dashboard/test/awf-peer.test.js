@@ -1,7 +1,7 @@
 // awf-peer — 轻量跨客户端派发 CLI 的结构与端到端测试（模拟 OpenCode / DSH / Codex）
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, readFileSync, realpathSync, symlinkSync, utimesSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -275,6 +275,159 @@ sys.exit(2)
 `)
   chmodSync(fakeCodex, 0o755)
 
+  // fake Claude Code CLI（bg 会话：agents/stop/rm/--bg --name/--bg --resume）
+  const fakeClaude = join(bin, 'claude')
+  const claudeState = join(base, 'claude-state.json')
+  writeFileSync(claudeState, JSON.stringify({ agents: [], calls: [] }))
+  writeFileSync(fakeClaude, `#!/usr/bin/env python3
+import fcntl, json, os, sys, time, uuid
+state_path = os.environ["FAKE_CLAUDE_STATE"]
+home = os.environ.get("AWF_CLAUDE_HOME") or os.path.join(os.path.expanduser("~"), ".claude")
+# 多个 fake claude 进程（agents 查询与 --bg 写转录）会并发读写同一个 state 文件；
+# 整个进程持有排他锁，避免 load/save 互相覆盖导致偶发丢调用记录。
+_state_lock = open(state_path + ".lock", "w")
+fcntl.flock(_state_lock, fcntl.LOCK_EX)
+
+def load():
+    try:
+        return json.load(open(state_path))
+    except Exception:
+        return {"agents": [], "calls": []}
+
+def save(st):
+    open(state_path, "w").write(json.dumps(st))
+
+def record_call(args):
+    st = load()
+    st.setdefault("calls", []).append(args)
+    save(st)
+
+def find_path(sid):
+    root = os.path.join(home, "projects")
+    if not os.path.isdir(root):
+        return None
+    for name in os.listdir(root):
+        path = os.path.join(root, name, sid + ".jsonl")
+        if os.path.exists(path):
+            return path
+    return None
+
+def new_path(sid, cwd):
+    root = os.path.join(home, "projects", cwd.strip("/").replace("/", "-") or "root")
+    os.makedirs(root, exist_ok=True)
+    return os.path.join(root, sid + ".jsonl")
+
+def append(path, rec):
+    with open(path, "a") as fh:
+        fh.write(json.dumps(rec) + "\\n")
+
+args = sys.argv[1:]
+record_call(args)
+if args[:1] == ["--version"]:
+    print("2.1.358 (Claude Code)")
+    sys.exit(0)
+if args[:1] == ["agents"]:
+    print(json.dumps(load().get("agents", [])))
+    sys.exit(0)
+if args[:1] == ["stop"]:
+    target = args[1] if len(args) > 1 else ""
+    st = load()
+    for item in st.get("agents", []):
+        if item.get("id") == target or item.get("sessionId") == target:
+            item["state"] = "stopped"
+            item["status"] = None
+            item["pid"] = None
+    save(st)
+    print("stopped " + target)
+    sys.exit(0)
+if args[:1] == ["rm"]:
+    target = args[1] if len(args) > 1 else ""
+    st = load()
+    st["agents"] = [item for item in st.get("agents", [])
+                    if item.get("id") != target and item.get("sessionId") != target]
+    save(st)
+    print("removed " + target)
+    sys.exit(0)
+if args[:1] == ["--bg"]:
+    resume = None
+    name = None
+    positional = []
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--resume", "-r"):
+            resume = args[i + 1] if i + 1 < len(args) else ""
+            i += 2
+        elif arg == "--name":
+            name = args[i + 1] if i + 1 < len(args) else ""
+            i += 2
+        elif arg == "--bg":
+            i += 1
+        elif arg.startswith("-"):
+            i += 1
+        else:
+            positional.append(arg)
+            i += 1
+    message = positional[-1] if positional else ""
+    st = load()
+    if not resume:
+        sid = str(uuid.uuid4())
+        path = new_path(sid, os.getcwd())
+        append(path, {"type": "custom-title", "customTitle": name or "", "sessionId": sid, "cwd": os.getcwd()})
+        st.setdefault("agents", []).append({
+            "id": sid[:8], "sessionId": sid, "name": name or "", "status": "idle",
+            "state": "blocked", "pid": None, "cwd": os.getcwd(), "kind": "background",
+        })
+        save(st)
+        print("backgrounded · " + sid[:8] + " · " + (name or ""))
+        sys.exit(0)
+    path = find_path(resume)
+    if not path:
+        sys.stderr.write("No conversation found with session ID: " + resume + "\\n")
+        sys.exit(1)
+    entry = None
+    for item in st.get("agents", []):
+        if item.get("sessionId") == resume or item.get("id") == resume:
+            entry = item
+    if entry and entry.get("status") == "busy":
+        sys.stderr.write("session is busy\\n")
+        sys.exit(1)
+    sid = resume
+    title = name or (entry or {}).get("name") or ""
+    if name:
+        append(path, {"type": "custom-title", "customTitle": name, "sessionId": sid, "cwd": os.getcwd()})
+    append(path, {"type": "user", "cwd": os.getcwd(), "sessionId": sid,
+                  "message": {"role": "user", "content": message},
+                  "timestamp": "2026-12-26T01:00:00Z"})
+    if "OVERFLOW_TRIGGER" in message and os.environ.get("FAKE_CLAUDE_OVERFLOW_SESSION") == sid:
+        append(path, {"type": "assistant", "cwd": os.getcwd(), "sessionId": sid,
+                      "isApiErrorMessage": True,
+                      "message": {"role": "assistant", "model": "<synthetic>",
+                                  "content": [{"type": "text", "text": "API Error: prompt is too long — context length exceeded"}]},
+                      "timestamp": "2026-12-26T01:00:01Z"})
+    else:
+        append(path, {"type": "assistant", "cwd": os.getcwd(), "sessionId": sid,
+                      "message": {"role": "assistant", "model": "claude-sonnet-4-5",
+                                  "content": [{"type": "text", "text": "claude reply: " + message}],
+                                  "usage": {"input_tokens": 200, "cache_read_input_tokens": 100,
+                                            "cache_creation_input_tokens": 0, "output_tokens": 10}},
+                      "timestamp": "2026-12-26T01:00:01Z"})
+    if entry is None:
+        entry = {"id": sid[:8], "sessionId": sid, "name": title, "cwd": os.getcwd(),
+                 "kind": "background"}
+        st.setdefault("agents", []).append(entry)
+    entry["name"] = title
+    entry["status"] = "idle"
+    entry["state"] = "blocked"
+    entry["pid"] = None
+    save(st)
+    print("note: woke session " + sid + " with its saved options (--name, --model).")
+    print("backgrounded · " + sid[:8] + " · " + title)
+    sys.exit(0)
+sys.exit(2)
+`)
+  chmodSync(fakeClaude, 0o755)
+
   // 隔离真实机上的 lsof，避免测试里 DSH 端口发现穿透到真实 DSH GUI
   const fakeLsof = join(bin, 'lsof')
   writeFileSync(fakeLsof, '#!/bin/sh\\nexit 1\\n')
@@ -298,6 +451,17 @@ sys.exit(2)
   writeFileSync(codexGlobalState, JSON.stringify({ 'local-projects': {}, 'project-order': [] }))
   const claudeConfig = join(home, '.claude.json')
   writeFileSync(claudeConfig, JSON.stringify({ projects: { '/sentinel/not-a-path': {} } }))
+  const claudeHome = join(home, '.claude')
+  const claudeSession = '5c1a0de0-0000-4000-8000-000000000001'
+  const claudeProjectDir = join(claudeHome, 'projects', '-fixture-project')
+  mkdirSync(claudeProjectDir, { recursive: true })
+  const claudeTranscript = join(claudeProjectDir, `${claudeSession}.jsonl`)
+  const claudeProjectCwd = realpathSync(project)
+  writeFileSync(claudeTranscript, [
+    { type: 'user', cwd: claudeProjectCwd, sessionId: claudeSession, message: { role: 'user', content: 'claude old task' }, timestamp: '2026-12-25T10:00:00Z' },
+    { type: 'custom-title', customTitle: 'pet-worker claude', sessionId: claudeSession, cwd: claudeProjectCwd },
+    { type: 'assistant', cwd: claudeProjectCwd, sessionId: claudeSession, message: { role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'claude old reply' }], usage: { input_tokens: 2000, cache_read_input_tokens: 1000, cache_creation_input_tokens: 500, output_tokens: 20 } }, timestamp: '2026-12-25T10:00:01Z' },
+  ].map((line) => JSON.stringify(line)).join('\n') + '\n')
   const codexStateDb = join(codexHome, 'state_5.sqlite')
   {
     const db = new DatabaseSync(codexStateDb)
@@ -549,6 +713,9 @@ sys.exit(2)
     PATH: `${bin}:${process.env.PATH}`,
     AWF_OPENCODE_BIN: fakeOpencode,
     AWF_CODEX_BIN: fakeCodex,
+    AWF_CLAUDE_BIN: fakeClaude,
+    AWF_CLAUDE_HOME: claudeHome,
+    FAKE_CLAUDE_STATE: claudeState,
     FAKE_OC_STATE: ocState,
     FAKE_PROJECT: project,
     CODEX_HOME: codexHome,
@@ -563,6 +730,8 @@ sys.exit(2)
   for (const key of [
     'DSH_SESSION_ID', 'DSH_AGENT_ID', 'OPENCODE_SESSION_ID', 'OPENCODE',
     'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'AWF_PEER_CALLER', 'AWF_PEER_REPLY_TO',
+    'CLAUDECODE', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT',
+    'CLAUDE_CONFIG_DIR',
   ]) delete env[key]
   env.AWF_PEER_AUTOSTART = '0'
   env.AWF_PEER_WATCH_TIMEOUT = '5'
@@ -570,6 +739,7 @@ sys.exit(2)
   return {
     base, project, env, codexSession, dshServer, dshState, dshGate, ocState,
     codexConfig, codexGlobalState, codexStateDb, codexHome, claudeConfig,
+    claudeHome, claudeState, claudeSession, claudeTranscript,
   }
 }
 
@@ -2128,6 +2298,294 @@ test('awf-peer: 池上限 5 是 per (client, project)：DSH 满 5 不挡 OpenCod
     assert.equal(dshTask2.session_id, dshTask.session_id)
     assert.notEqual(dshTask2.pool.created, true)
     assert.equal(dshTask2.pool.pool_total, 1)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+function writeClaudeTranscript(fixture, sessionId, title, options = {}) {
+  const cwd = options.cwd || realpathSync(fixture.project)
+  const dir = join(fixture.claudeHome, 'projects', 'claude-tests')
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${sessionId}.jsonl`)
+  const usage = options.usage || { input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10 }
+  const lines = [
+    { type: 'user', cwd, sessionId, message: { role: 'user', content: 'old claude task' }, timestamp: '2026-12-25T10:00:00Z' },
+    { type: 'custom-title', customTitle: title, sessionId, cwd },
+    { type: 'assistant', cwd, sessionId, message: { role: 'assistant', model: options.model || 'claude-sonnet-4-5', content: [{ type: 'text', text: 'old claude reply' }], usage }, timestamp: '2026-12-25T10:00:01Z' },
+  ]
+  writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+  if (options.mtimeMs) {
+    const when = new Date(options.mtimeMs)
+    utimesSync(path, when, when)
+  }
+  return path
+}
+
+test('awf-peer: Claude Code 直发 --wait：idle 先 stop 再同 sessionId resume，read 读转录', async () => {
+  const fixture = await makeFixture()
+  try {
+    const st = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    st.agents = [{
+      id: fixture.claudeSession.slice(0, 8), sessionId: fixture.claudeSession,
+      name: 'pet-worker claude', status: 'idle', state: 'blocked', pid: null,
+      cwd: fixture.project, kind: 'background',
+    }]
+    writeFileSync(fixture.claudeState, JSON.stringify(st))
+    const before = readFileSync(fixture.claudeTranscript, 'utf8').trim().split('\n').length
+    const res = await runPeer(
+      ['send', `claude:${fixture.claudeSession}`, 'fix claude', '--project', fixture.project,
+        '--no-reply', '--wait', '--timeout', '10', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(res.code, 0, res.stderr)
+    const done = JSON.parse(res.stdout)
+    assert.equal(done.client, 'claude')
+    assert.equal(done.session_id, fixture.claudeSession)
+    assert.equal(done.status, 'done')
+    assert.match(done.result, /claude reply: fix claude/)
+    assert.equal(readFileSync(fixture.claudeTranscript, 'utf8').trim().split('\n').length, before + 2)
+    const calls = JSON.parse(readFileSync(fixture.claudeState, 'utf8')).calls.map((call) => call.join(' '))
+    assert.ok(calls.includes(`stop ${fixture.claudeSession.slice(0, 8)}`), calls.join('\n'))
+    assert.ok(calls.some((call) => call.startsWith(`--bg --resume ${fixture.claudeSession} `)), calls.join('\n'))
+
+    const read = await runPeer(
+      ['read', `claude:${fixture.claudeSession}`, '--project', fixture.project, '--last', '2', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(read.code, 0, read.stderr)
+    const messages = JSON.parse(read.stdout)
+    assert.ok(messages.some((m) => m.role === 'assistant' && /claude reply: fix claude/.test(m.text)))
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: Claude Code busy 拒绝派发，不改转录', async () => {
+  const fixture = await makeFixture()
+  try {
+    const st = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    st.agents = [{
+      id: fixture.claudeSession.slice(0, 8), sessionId: fixture.claudeSession,
+      name: 'pet-worker claude', status: 'busy', state: 'working', pid: 1234,
+      cwd: fixture.project, kind: 'background',
+    }]
+    writeFileSync(fixture.claudeState, JSON.stringify(st))
+    const before = readFileSync(fixture.claudeTranscript, 'utf8')
+    const res = await runPeer(
+      ['send', `claude:${fixture.claudeSession}`, 'should not send', '--project', fixture.project,
+        '--no-reply', '--wait', '--timeout', '2', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(res.code, 1)
+    assert.match(res.stderr, /正在运行|busy/)
+    assert.equal(readFileSync(fixture.claudeTranscript, 'utf8'), before)
+    const calls = JSON.parse(readFileSync(fixture.claudeState, 'utf8')).calls
+    assert.ok(!calls.some((call) => call[0] === '--bg'))
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: Claude Code list 发现 + 无回传能力时要求 --no-reply（--reply-to claude 被拒）', async () => {
+  const fixture = await makeFixture()
+  try {
+    const listed = await runPeer(
+      ['list', '--client', 'claude', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(listed.code, 0, listed.stderr)
+    const sessions = JSON.parse(listed.stdout)
+    const claude = sessions.find((s) => s.session_id === fixture.claudeSession)
+    assert.ok(claude, listed.stdout)
+    assert.equal(claude.client, 'claude')
+    assert.equal(claude.title, 'pet-worker claude')
+    assert.equal(claude.status, 'idle')
+
+    const before = readFileSync(fixture.claudeState, 'utf8')
+    const fromClaude = { ...fixture.env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: fixture.claudeSession }
+    const missingNoReply = await runPeer(
+      ['send', `claude:${fixture.claudeSession}`, 'must refuse', '--project', fixture.project, '--json'],
+      fromClaude, fixture.project,
+    )
+    assert.equal(missingNoReply.code, 1)
+    assert.match(missingNoReply.stderr, /--no-reply/)
+    const badReply = await runPeer(
+      ['send', `claude:${fixture.claudeSession}`, 'must refuse', '--project', fixture.project,
+        '--reply-to', `claude:${fixture.claudeSession}`, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(badReply.code, 1)
+    assert.match(badReply.stderr, /--no-reply/)
+    assert.equal(readFileSync(fixture.claudeState, 'utf8'), before)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: Claude Code 池：idle/running/archived/skipped-self 分类、estimated 上下文，--pool 复用并改标题', async () => {
+  const fixture = await makeFixture()
+  try {
+    const ids = {
+      idle: 'c1000000-0000-4000-8000-000000000001',
+      busy: 'c1000000-0000-4000-8000-000000000002',
+      archived: 'c1000000-0000-4000-8000-000000000003',
+      self: 'c1000000-0000-4000-8000-000000000004',
+      plain: 'c1000000-0000-4000-8000-000000000005',
+      other: 'c1000000-0000-4000-8000-000000000006',
+    }
+    const other = join(fixture.base, 'other-project-claude')
+    mkdirSync(other, { recursive: true })
+    const idlePath = writeClaudeTranscript(fixture, ids.idle, '[awf] [im] [旧任务]', {
+      usage: { input_tokens: 100000 }, model: 'glm-4.6', mtimeMs: Date.now() - 5000,
+    })
+    writeClaudeTranscript(fixture, ids.busy, '[awf] [uxrsample] [忙]', { mtimeMs: Date.now() - 4000 })
+    writeClaudeTranscript(fixture, ids.archived, '[awf] [im] [已归档]', { mtimeMs: Date.now() - 3000 })
+    writeClaudeTranscript(fixture, ids.self, '[awf] [lead] [本会话]', { mtimeMs: Date.now() - 2000 })
+    writeClaudeTranscript(fixture, ids.plain, 'pet-worker claude', { mtimeMs: Date.now() - 1000 })
+    writeClaudeTranscript(fixture, ids.other, '[awf] [im] [别的项目]', { cwd: other, mtimeMs: Date.now() })
+
+    mkdirSync(fixture.env.AWF_PEER_HOME, { recursive: true })
+    writeFileSync(join(fixture.env.AWF_PEER_HOME, 'claude-archived.json'), JSON.stringify({ [ids.archived]: 123 }))
+    const st = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    st.agents = [{
+      id: ids.busy.slice(0, 8), sessionId: ids.busy, name: '[awf] [uxrsample] [忙]',
+      status: 'busy', state: 'working', pid: 4242, cwd: fixture.project, kind: 'background',
+    }]
+    writeFileSync(fixture.claudeState, JSON.stringify(st))
+
+    const env = { ...fixture.env, CLAUDE_SESSION_ID: ids.self }
+    const pool = await runPeer(['pool', '--client', 'claude', '--project', fixture.project, '--json'], env, fixture.project)
+    assert.equal(pool.code, 0, pool.stderr)
+    const snapshot = JSON.parse(pool.stdout)
+    assert.equal(snapshot.client, 'claude')
+    assert.deepEqual(snapshot.idle.map((s) => s.session_id), [ids.idle])
+    assert.deepEqual(snapshot.running.map((s) => s.session_id), [ids.busy])
+    assert.deepEqual(snapshot.archived.map((s) => s.session_id), [ids.archived])
+    assert.deepEqual(snapshot.skipped_self.map((s) => s.session_id), [ids.self])
+    assert.equal(snapshot.pool_total, 3)
+    assert.equal(snapshot.reusable_total, 2)
+    assert.equal(snapshot.idle[0].context.percent, 10)
+    assert.equal(snapshot.idle[0].context.contextWindow, 1000000)
+    assert.equal(snapshot.idle[0].context.state, 'ok')
+    assert.equal(snapshot.idle[0].context.estimated, true)
+
+    const sent = await runPeer(
+      ['send', '--pool', '做个小任务', '--project', fixture.project, '--client', 'claude',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const task = JSON.parse(sent.stdout)
+    assert.equal(task.client, 'claude')
+    assert.equal(task.session_id, ids.idle)
+    assert.equal(task.title, '[awf] [tester] [做个小任务]')
+    assert.equal(task.pool.previous_title, '[awf] [im] [旧任务]')
+    assert.equal(task.pool.created, false)
+    assert.match(task.result || '', /claude reply: 做个小任务/)
+    const titleRecords = readFileSync(idlePath, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+      .filter((record) => record.type === 'custom-title').map((record) => record.customTitle)
+    assert.ok(titleRecords.includes('[awf] [tester] [做个小任务]'))
+
+    const after = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    const idleAgent = after.agents.find((entry) => entry.sessionId === ids.idle)
+    assert.ok(idleAgent, '复用 idle 后应留下 agents 行')
+    assert.equal(idleAgent.name, '[awf] [tester] [做个小任务]')
+    const again = await runPeer(['pool', '--client', 'claude', '--project', fixture.project, '--json'], env, fixture.project)
+    assert.equal(again.code, 0, again.stderr)
+    assert.equal(JSON.parse(again.stdout).idle[0].title, '[awf] [tester] [做个小任务]')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: Claude Code 池满 5 全忙等待不新建；上下文过线归档并新建替换', async () => {
+  const fixture = await makeFixture()
+  try {
+    const ids = Array.from({ length: 5 }, (_, i) => `c2000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
+    for (const [i, sid] of ids.entries()) {
+      writeClaudeTranscript(fixture, sid, `[awf] [im] [满池 ${i}]`, { mtimeMs: Date.now() - 5000 + i * 100 })
+    }
+    const st = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    st.agents = ids.map((sid, i) => ({
+      id: sid.slice(0, 8), sessionId: sid, name: `[awf] [im] [满池 ${i}]`,
+      status: 'busy', state: 'working', pid: 5000 + i, cwd: fixture.project, kind: 'background',
+    }))
+    writeFileSync(fixture.claudeState, JSON.stringify(st))
+
+    const env = { ...fixture.env, AWF_PEER_POOL_LIMIT: '5' }
+    const refused = await runPeer(
+      ['send', '--pool', '满池任务', '--project', fixture.project, '--client', 'claude',
+        '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '0'],
+      env, fixture.project,
+    )
+    assert.equal(refused.code, 1)
+    const body = JSON.parse(refused.stdout)
+    assert.equal(body.reason, 'no-idle')
+    assert.equal(body.pool.pool_total, 5)
+    assert.equal(body.pool.running.length, 5)
+    assert.equal(JSON.parse(readFileSync(fixture.claudeState, 'utf8')).calls.filter((call) => call[0] === '--bg').length, 0)
+
+    // 全 idle 但上下文都过回收线（>80%）→ 归档全部过线 idle，再新建一个替换
+    const st1 = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    st1.agents = ids.map((sid, i) => ({
+      id: sid.slice(0, 8), sessionId: sid, name: `[awf] [im] [满池 ${i}]`,
+      status: 'idle', state: 'blocked', pid: null, cwd: fixture.project, kind: 'background',
+    }))
+    writeFileSync(fixture.claudeState, JSON.stringify(st1))
+    for (const [i, sid] of ids.entries()) {
+      writeClaudeTranscript(fixture, sid, `[awf] [im] [满池 ${i}]`, {
+        usage: { input_tokens: 190000 }, mtimeMs: Date.now() - 5000 + i * 100,
+      })
+    }
+    const replaced = await runPeer(
+      ['send', '--pool', '过线任务', '--project', fixture.project, '--client', 'claude',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '20', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(replaced.code, 0, replaced.stderr)
+    const body2 = JSON.parse(replaced.stdout)
+    assert.equal(body2.pool.created, true)
+    assert.ok(!ids.includes(body2.session_id))
+    assert.equal(body2.pool.archived.length, 5)
+    const archived = JSON.parse(readFileSync(join(fixture.env.AWF_PEER_HOME, 'claude-archived.json'), 'utf8'))
+    for (const sid of ids) assert.ok(archived[sid], `应本地归档 ${sid}`)
+    assert.equal(body2.pool.pool_total, 1)
+    const after = JSON.parse(readFileSync(fixture.claudeState, 'utf8'))
+    const created = after.agents.find((entry) => entry.sessionId === body2.session_id)
+    assert.equal(created.name, '[awf] [tester] [过线任务]')
+    const archivedCalls = after.calls.map((call) => call.join(' '))
+    assert.ok(archivedCalls.includes(`stop ${ids[0].slice(0, 8)}`), '归档 idle 应先 stop')
+    assert.ok(archivedCalls.includes(`rm ${ids[0].slice(0, 8)}`), '归档 idle 应 rm')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: Claude Code 池任务上下文超限 → 自动归档旧、新建并重试一次成功', async () => {
+  const fixture = await makeFixture()
+  try {
+    const oldId = 'c3000000-0000-4000-8000-000000000001'
+    writeClaudeTranscript(fixture, oldId, '[awf] [im] [超限任务]', { mtimeMs: Date.now() - 1000 })
+    const env = { ...fixture.env, FAKE_CLAUDE_OVERFLOW_SESSION: oldId }
+    const sent = await runPeer(
+      ['send', '--pool', 'OVERFLOW_TRIGGER 超限任务', '--project', fixture.project, '--client', 'claude',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '25', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const body = JSON.parse(sent.stdout)
+    assert.equal(body.overflow_retry.from, oldId)
+    assert.notEqual(body.session_id, oldId)
+    assert.match(body.result || '', /claude reply: OVERFLOW_TRIGGER 超限任务/)
+    const archived = JSON.parse(readFileSync(join(fixture.env.AWF_PEER_HOME, 'claude-archived.json'), 'utf8'))
+    assert.ok(archived[oldId])
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

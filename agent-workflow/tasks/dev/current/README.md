@@ -4,3 +4,4 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
+| DEV-260 | P1 | review | lead | Claude Code 作为 awf-peer 会话客户端与 [awf] 池适配（agent-manager DEV-010） |

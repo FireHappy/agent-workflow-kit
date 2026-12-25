@@ -1,6 +1,6 @@
 ---
 name: agent-dispatch
-description: agent-workflow 统一派发技能：已有会话/Worker 派发 awf-peer（OpenCode/DSH/Codex，按客户端优先级路由）+ Claude Code CLI（claude-run）+ Codex CLI（codex-run）。
+description: agent-workflow 统一派发技能：已有会话/Worker 派发 awf-peer（OpenCode/DSH/Codex/Claude Code，按客户端优先级路由）+ 一次性 Claude Code CLI（claude-run）+ Codex CLI（codex-run）。
 whenToUse: 需要把任务交给另一个项目/仓库、另一个客户端会话或常驻 Worker，或派给本机 Claude Code / Codex CLI 执行、复核、识图时——自动加载本技能。
 lifecycle: active
 owner: agent-workflow-kit
@@ -18,7 +18,7 @@ metrics: trigger_rate, dispatch_success_rate, verification_catch_rate, avg_token
 
 | 场景 | 通道 |
 |---|---|
-| 目标项目已有常驻 Worker / 会话（OpenCode / DSH / Codex） | `awf-peer` |
+| 目标项目已有常驻 Worker / 会话（OpenCode / DSH / Codex / Claude Code 后台会话） | `awf-peer` |
 | 需要 Claude Code 一次性执行、分析、独立复核 | `claude-run` |
 | 需要 Codex CLI 一次性执行、第二意见、读图/识图 | `codex-run` |
 
@@ -32,10 +32,10 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 
 ## 一、已有会话 / Worker：awf-peer
 
-直接向 OpenCode / DSH / Codex 的已有会话派发，任务按 `task_id` 持久化在 `~/.agents/.awf-peer/`（`AWF_PEER_HOME` 可覆盖），可异步也可等待结果。
+直接向 OpenCode / DSH / Codex / Claude Code 的已有会话派发（Claude Code 使用 `claude --bg` 后台会话），任务按 `task_id` 持久化在 `~/.agents/.awf-peer/`（`AWF_PEER_HOME` 可覆盖），可异步也可等待结果。
 
 ```sh
-# 列出当前项目三个客户端的会话（含状态）
+# 列出当前项目四个客户端的会话（含状态）
 "$DISPATCH/awf-peer" list --project .
 
 # 明确指定会话派发（默认异步，返回 task_id）
@@ -48,11 +48,11 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 "$DISPATCH/awf-peer" send --worker dsh-worker "继续处理 xxx" --title "[awf] xxx 验收" --project ~/Documents/GitHub/xxx
 
 # 看项目级 [awf] 会话复用池；有 idle 就用 send --pool 自动复用（无需手挑 session）
-# --client 默认 dsh，可选 opencode / codex：三个客户端同一套池规则（池来源走各自适配层）
+# --client 默认 dsh，可选 opencode / codex / claude：四个客户端同一套池规则（池来源走各自适配层）
 "$DISPATCH/awf-peer" pool --project ~/Documents/GitHub/xxx --client dsh   # 显示 ctx 占用、阈值、可复用/上限
 "$DISPATCH/awf-peer" send --pool "<任务包正文>" --project ~/Documents/GitHub/xxx --sender agent-manager --client dsh
 # 池内全 busy 且未满 5：自动新建 [awf] 会话并派发；满 5 才 --pool-wait 等空闲（默认 300s；0 不等）；ctx 到回收线自动归档旧 idle 再新建
-# 同样的池规则对 OpenCode / Codex 生效：--client opencode / --client codex
+# 同样的池规则对 OpenCode / Codex / Claude Code 生效：--client opencode / --client codex / --client claude
 
 # 等结果 / 读最近消息 / 看派发任务
 "$DISPATCH/awf-peer" wait p-20261224-xxxxxx --timeout 600
@@ -60,21 +60,22 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 "$DISPATCH/awf-peer" status p-20261224-xxxxxx
 ```
 
-- 目标格式：`opencode:<session id>` / `dsh:<session id>` / `codex:<thread id>`
+- 目标格式：`opencode:<session id>` / `dsh:<session id>` / `codex:<thread id>` / `claude:<session id>`（Claude Code 接受完整 sessionId、agents 短 id 或唯一 ≥8 位前缀，落盘统一为完整 id）
 - Worker 路由优先级（同一 Worker 可能跨多个客户端，只选一个空闲会话执行）：
-  - OpenCode 发起：OpenCode → DSH → Codex
-  - DSH 发起：DSH → OpenCode → Codex
-  - 其他/无法判断来源：DSH → OpenCode → Codex
-  - **Codex 永远最低**；OpenCode 来源会跳过当前会话自身，避免派给自己
-  - 可用 `AWF_PEER_CALLER=opencode|dsh|codex` 指定来源，`AWF_PEER_PRIORITY` 覆盖顺序
+  - OpenCode 发起：OpenCode → DSH → Codex → Claude Code
+  - DSH 发起：DSH → OpenCode → Codex → Claude Code
+  - Claude Code 发起：Claude Code → DSH → OpenCode → Codex
+  - 其他/无法判断来源（含 Codex 发起）：DSH → OpenCode → Codex → Claude Code
+- 可用 `AWF_PEER_CALLER=opencode|dsh|codex|claude` 指定来源，`AWF_PEER_PRIORITY` 覆盖顺序；`--worker` 路由时 OpenCode 来源会跳过当前会话自身，避免派给自己（池快照的 `skipped_self` 另对 DSH / Claude Code 排除当前会话自身）
 - 适配器：
   - OpenCode：`opencode run --session` + `opencode api`（活跃状态、消息）
   - DSH：GUI Web RPC（自动发现端口 + 凭证自签 cookie；`session/list`、`session/page`、`session/prompt`）
   - Codex：`codex exec resume` + `~/.codex/sessions` 读取，结果从 `-o` 文件返回
-- 客户端自启：`send --worker` 解析目标客户端失败时，DSH（打开 App）/ OpenCode（`opencode service start`）默认自动启动并轮询就绪（默认 45s）后继续查找；只对支持启动的客户端生效且每次选派只启动一次。`AWF_PEER_AUTOSTART=0` 关闭，`AWF_PEER_START_TIMEOUT` 调等待，`AWF_PEER_<CLIENT>_START_CMD` 覆盖启动命令；`list` 不启动客户端
-- 复用会话标题：`send --title "<新标题>"` 在发 prompt 前先更新被复用会话的标题（DSH `session/rename`、OpenCode `PATCH /api/session/{id}`、Codex `codex app-server` 的 `thread/name/set`），`task.title` 会落盘。常驻 Worker 被拿来做新任务时用能说明用途的标题，后续按标题找才不会认错。
+- Claude Code：`~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl` 读转录（cwd / 标题 / usage / user / assistant 消息）、`claude agents --json --all` 判后台会话运行态；发送 `claude --bg --resume <sessionId>`，新建 `claude --bg --name <标题>`。Claude CLI 没有向运行中会话追加消息的接口（`reply=False`），且对仍在 agents 列表中的 idle 会话 `--resume` 会复制成新 sessionId → awf-peer 先 `claude stop <short>` 再 `--bg --resume` 保持同一会话；busy 直接拒绝占用
+- 客户端自启：`send --worker` 解析目标客户端失败时，DSH（打开 App）/ OpenCode（`opencode service start`）默认自动启动并轮询就绪（默认 45s）后继续查找；只对支持启动的客户端生效且每次选派只启动一次（Claude Code 暂不自动启动，但本地转录可 `list` / 派发）。`AWF_PEER_AUTOSTART=0` 关闭，`AWF_PEER_START_TIMEOUT` 调等待，`AWF_PEER_<CLIENT>_START_CMD` 覆盖启动命令；`list` 不启动客户端
+- 复用会话标题：`send --title "<新标题>"` 在发 prompt 前先更新被复用会话的标题（DSH `session/rename`、OpenCode `PATCH /api/session/{id}`、Codex `codex app-server` 的 `thread/name/set`、Claude Code `claude --bg --resume <sid> --name <标题>`），`task.title` 会落盘。常驻 Worker 被拿来做新任务时用能说明用途的标题，后续按标题找才不会认错。
 - DSH 工作区归属：发送前用 `workspace/create` 校验目标会话是否在该项目的 DSH 项目工作区里；不在时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错并保持零 prompt（`DSH 会话 ... 是项目 ... 的「未分组」会话`）。不会直接改运行中的 `workspace.json`；请先在 DSH 把该会话加入工作区，或重启 DSH 让其归组后再派发。
-- 结果回传：`send` 默认把任务完成/失败/超时的结果（task_id、状态、摘要）回传到发起会话（自动识别 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID`）；`--reply-to <client>:<session>` 可覆盖，`--no-reply` 关闭。异步派发由 watcher 回传（`AWF_PEER_WATCH_TIMEOUT`，默认 3600s）；同一 task+状态幂等，只回发起会话，不误投同项目的其他会话
+- 结果回传：`send` 默认把任务完成/失败/超时的结果（task_id、状态、摘要）回传到发起会话（自动识别 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID`；Claude Code 有 `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID`，但**无回传接口，见下方能力边界，发起方必须 `--no-reply`**）；`--reply-to <client>:<session>` 可覆盖，`--no-reply` 关闭。异步派发由 watcher 回传（`AWF_PEER_WATCH_TIMEOUT`，默认 3600s）；同一 task+状态幂等，只回发起会话，不误投同项目的其他会话
 - `send` 默认异步，`--wait` 同步；退出码：`0` 成功 / `1` 失败 / `2` 超时
 - 会话保持独立；不要把任务同时派给同一 Worker 的多个客户端绑定
 
@@ -82,37 +83,38 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 
 跨项目派发不需要（也不应该）由 Manager 手挑具体 session：每个项目自己的历史 `[awf]` 会话就是它的复用池。
 
-- **池的判定**（`awf-peer pool --project <目录> [--client dsh|opencode|codex]`）：**当前 `--client` 这个客户端**在目标项目里「会话目录 / cwd 属于目标项目、标题以 `[awf]` 开头、未归档、不是当前会话自身」的会话。历史派发者段（`[im]` / `[uxrsample]` / `[rokidsystemcomponent]` …）不影响。`--client` 默认 `dsh`；`pool` / `send --pool` 都用它选客户端。**池按 (client, project) 各算各的：一个快照只含该客户端，不合并其它客户端**。池快照分桶：idle / running / claimed / ungrouped / archived / skipped_self；`pool_total` = 该客户端在目标项目下的未归档 [awf] 会话总数（含 ungrouped / skipped_self，只排除 archived），`reusable_total` = idle + running + claimed（可调度候选）。
+- **池的判定**（`awf-peer pool --project <目录> [--client dsh|opencode|codex|claude]`）：**当前 `--client` 这个客户端**在目标项目里「会话目录 / cwd 属于目标项目、标题以 `[awf]` 开头、未归档、不是当前会话自身」的会话。历史派发者段（`[im]` / `[uxrsample]` / `[rokidsystemcomponent]` …）不影响。`--client` 默认 `dsh`；`pool` / `send --pool` 都用它选客户端。**池按 (client, project) 各算各的：一个快照只含该客户端，不合并其它客户端**。池快照分桶：idle / running / claimed / ungrouped / archived / skipped_self；`pool_total` = 该客户端在目标项目下的未归档 [awf] 会话总数（含 ungrouped / skipped_self，只排除 archived），`reusable_total` = idle + running + claimed（可调度候选）。
 - **各客户端池来源（适配层）**：
   - **DSH**：`session/list`（cwd 过滤）+ DSH 项目工作区 `sessionIds` 归组（不在 → `ungrouped` 桶）；归档读 `$DSH_HOME/storages/workspace.json` → `global.archivedSessionIds`（DSH 只在 `workspace/follow` 流里暴露归档集）；running 看会话行 `running`；改标题 `session/rename`；新建 `session/create {workspaceId}`；归档 `workspace/archiveSession`；ctx 用 `session/projections` 的 `contextPressure`（`pressureTokens` / `projectedTokens` / `contextWindow`）。
   - **OpenCode**：`GET /api/session?limit=200`（不带 directory：全量拉取后按 realpath 归属过滤，避免 symlink 项目漏会话；`cursor` 是对象 `{previous,next}` 取 `next` 翻页；含归档，按 `time.archived` 判档；有 `parentID` 的子会话忽略）；running 看 `GET /api/session/active`；改标题 / 归档 `PATCH /api/session/{id}`（`{title}` / `{archived:true}`）；ctx 看 `GET /api/experimental/session/{id}/context/usage`（`estimatedTotal` / `window.limit`）；新建 `POST /api/session`（`title` + `location.directory`）。
   - **Codex**：`$CODEX_HOME/state_5.sqlite` 的 `threads` 表（`id` / `name` / `cwd` / `archived` / `rollout_path` / `updated_at`）；running 看该会话 rollout 最后事件（`task_started` 类 → running）；改标题走 `codex app-server` JSON-RPC `thread/name/set`（`{threadId, name}`）；新建 `thread/start`（`{cwd}`，再改名）；归档 `codex archive <id>`；ctx 看 rollout 最近 `token_count` 的 `last_token_usage.total_tokens` / `model_context_window`。
+  - **Claude Code**：只扫 `$CLAUDE_CONFIG_DIR/projects/<encoded-cwd>/<sessionId>.jsonl` 的顶层会话转录（`AWF_CLAUDE_HOME` 可覆盖，默认 `~/.claude`），`cwd` 判项目归属，标题取最近 `custom-title` / `agent-name` / `slug`；`claude agents --json --all` 的 `status=busy` 判 running。发送时用 `claude --bg --resume <sid> --name <标题>` 落地 `--title`；新建 `claude --bg --name <标题>`（无 prompt，返回 idle 后台会话）；归档没有原生接口——`awf-peer` 记 `$AWF_PEER_HOME/claude-archived.json` 并 `claude stop`（若在册）+ `claude rm <short>`（转录保留，仍在磁盘但不再选）。ctx 取转录最新 assistant `message.usage`（`input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`）；**CLI 转录没有 `contextWindow` 字段**，窗口按模型名启发式（`claude-*` 200k，`[1m]` / 未知模型 1M，`AWF_CLAUDE_CONTEXT_WINDOW` 可覆盖）并标 `estimated: true`。
 - **自动复用**（`send --pool "<任务包正文>" --project <目录> [--client <客户端>]`）：自动挑 `updated_at` 最新的健康空闲会话 → 先把标题改成 `[awf] [当前派发者] [任务短标题]`（各客户端适配层）→ 再派发任务包。派发者默认取任务包的「派发者：」行，否则取当前目录名，可用 `--sender` 覆盖；短标题默认取「任务：」行 / Markdown 标题 / 首行，可用 `--title` 覆盖（显式 `[awf]…` 原样使用）。`task.pool` 落盘 `sender` / `title` / `previous_title` / `workspace_id`（DSH 有）/ `claim` / `created` / `archived`。
 - **不重复占用**：`running` 的会话永不被选中、也不会被改名占用；派发后客户端 `running` 尚未翻转的，写本地 claim（`$AWF_PEER_HOME/pool_claims.json`，TTL `AWF_PEER_POOL_CLAIM_TTL` 默认 120s）挡住下一次选取；任务 `done` / `error` 才释放 claim（`timeout` 保持 claim 到 TTL）。同一项目的池选取用文件锁串行，两个并发派发不会命中同一个 idle 会话。
-- **上下文健康（ctx）**：`list` / `pool` 与 `--json` 都给出上下文占用，统一成 `pressureTokens` / `contextWindow`（DSH `contextPressure`；OpenCode context usage 的 `estimatedTotal` / `window.limit`；Codex `token_count` 的 `last_token_usage.total_tokens` / `model_context_window`）。默认阈值：告警 ≥70%、回收 ≥80%，或 `projectedTokens + 任务包估算` ≥ 窗口 ×（1 − 15% 安全余量）→ reclaim。可用 `AWF_PEER_CONTEXT_WARN` / `AWF_PEER_CONTEXT_RECLAIM` / `AWF_PEER_CONTEXT_SAFETY_MARGIN` 或 `$AWF_PEER_HOME/config.json` 的 `contextWarnPercent` / `contextReclaimPercent` / `contextSafetyMarginPercent` 覆盖。
-- **复用顺序**：先选健康 idle（`ok` 优先于 `warn`，同档 `updated_at` 新的优先）→ 改名 → 派发。若只剩 `reclaim` 的 idle（过长/超余量）：先归档它（DSH `workspace/archiveSession` / OpenCode `PATCH archived:true` / Codex `codex archive`）→ 按客户端新建 `[awf]` 会话（DSH `session/create {workspaceId}`；OpenCode `POST /api/session`；Codex `thread/start`）→ 改名 → 派发（`task.pool.created=true`，`task.pool.archived` 记归档 id）。
-- **上限 5 是 per (client, project)：每个客户端在同一项目各 5 个，不是跨客户端合计 5**（老板 2026-12-26 明确：「每个 agent 同一个项目的会话数量上限是 5 不是总的」）。`pool_total` = 该 `--client` 在目标项目下的所有未归档 `[awf]` 会话（含 idle / running / claimed / ungrouped / skipped_self；只排除 archived），用于上限判断；`reusable_total` = idle + running + claimed，用于可调度候选。超过 5 时先归档过线/最旧的 idle 直到 ≤5（`AWF_PEER_POOL_LIMIT` / config `poolLimit` 可覆盖，默认 5）。**空闲不足时：无健康 idle 且 `pool_total < limit` → 自动新建一个 `[awf]` 会话并派发（`task.pool.created=true`）；`pool_total >= limit` → 满 5，才等待空闲**（不新建第 6 个）；archived 绝不计入、绝不复用。**各客户端独立计数、独立新建/等待：DSH 在同一项目已有 5 个非归档 [awf] 不挡 OpenCode / Codex 在该项目复用或新建自己的会话，反之亦然；不会把多个客户端的会话合并成一个总数 5 的池**。
-- **无 idle**（没有 idle 会话：池空 / 全 busy / 都已归档 / 未归组）：若 `pool_total < limit` → 新建 `[awf]` 会话直接派发（不等待）；若 `pool_total >= limit`（满 5）→ 按 `--pool-wait` 等空闲（`--wait` 时默认取 `--timeout`；`0` 不等），等到就复用；超时退出码 1，stderr 给候选（`running` / `claimed` / `ungrouped` 各是谁，以及 `archived` 名单）；`--json` 时 stdout 给 `{"ok": false, "reason": "no-idle", "pool": {...}}`（含 `idle` / `running` / `claimed` / `ungrouped` / `archived` / `skipped_self` 桶、`pool_total` 与 `reusable_total`）；若池已满 5 且只剩 ungrouped → `reason: "ungrouped"`（blocked，不新建）。**不占用 running 会话、不改 running 会话标题**。Worker 忙就等它空闲，不因 busy 转走。池规则对任意发起方一致（谁派发都一样，不分 DSH/OpenCode/Codex）。
-- **上下文超限自动重试一次**：`--wait` / `wait` 读到上下文超限（DSH 回合 `CONTEXT_WINDOW_EXCEEDED`；OpenCode / Codex 的错误文本含 context length 类标记）时，自动归档旧会话 → 新建 `[awf]` 会话 → 改名 → 重发；仅重试一次，`task.overflow_retry` 记 `from` / `to` / `at`。
+- **上下文健康（ctx）**：`list` / `pool` 与 `--json` 都给出上下文占用，统一成 `pressureTokens` / `contextWindow`（DSH `contextPressure`；OpenCode context usage 的 `estimatedTotal` / `window.limit`；Codex `token_count` 的 `last_token_usage.total_tokens` / `model_context_window`；Claude Code 转录 assistant usage 的 input + cache tokens，窗口是启发式估算并标 `estimated`）。默认阈值：告警 ≥70%、回收 ≥80%，或 `projectedTokens + 任务包估算` ≥ 窗口 ×（1 − 15% 安全余量）→ reclaim。可用 `AWF_PEER_CONTEXT_WARN` / `AWF_PEER_CONTEXT_RECLAIM` / `AWF_PEER_CONTEXT_SAFETY_MARGIN` 或 `$AWF_PEER_HOME/config.json` 的 `contextWarnPercent` / `contextReclaimPercent` / `contextSafetyMarginPercent` 覆盖。
+- **复用顺序**：先选健康 idle（`ok` 优先于 `warn`，同档 `updated_at` 新的优先）→ 改名 → 派发。若只剩 `reclaim` 的 idle（过长/超余量）：先归档它（DSH `workspace/archiveSession` / OpenCode `PATCH archived:true` / Codex `codex archive` / Claude Code `claude stop` + `rm` + 本地退役记账）→ 按客户端新建 `[awf]` 会话（DSH `session/create {workspaceId}`；OpenCode `POST /api/session`；Codex `thread/start`；Claude Code `claude --bg --name <标题>`）→ 改名 → 派发（`task.pool.created=true`，`task.pool.archived` 记归档 id）。
+- **上限 5 是 per (client, project)：每个客户端在同一项目各 5 个，不是跨客户端合计 5**（老板 2026-12-26 明确：「每个 agent 同一个项目的会话数量上限是 5 不是总的」）。`pool_total` = 该 `--client` 在目标项目下的所有未归档 `[awf]` 会话（含 idle / running / claimed / ungrouped / skipped_self；只排除 archived），用于上限判断；`reusable_total` = idle + running + claimed，用于可调度候选。超过 5 时先归档过线/最旧的 idle 直到 ≤5（`AWF_PEER_POOL_LIMIT` / config `poolLimit` 可覆盖，默认 5）。**空闲不足时：无健康 idle 且 `pool_total < limit` → 自动新建一个 `[awf]` 会话并派发（`task.pool.created=true`）；`pool_total >= limit` → 满 5，才等待空闲**（不新建第 6 个）；archived 绝不计入、绝不复用。**各客户端独立计数、独立新建/等待：DSH 在同一项目已有 5 个非归档 [awf] 不挡 OpenCode / Codex / Claude Code 在该项目复用或新建自己的会话，反之亦然；不会把多个客户端的会话合并成一个总数 5 的池**。
+- **无 idle**（没有 idle 会话：池空 / 全 busy / 都已归档 / 未归组）：若 `pool_total < limit` → 新建 `[awf]` 会话直接派发（不等待）；若 `pool_total >= limit`（满 5）→ 按 `--pool-wait` 等空闲（`--wait` 时默认取 `--timeout`；`0` 不等），等到就复用；超时退出码 1，stderr 给候选（`running` / `claimed` / `ungrouped` 各是谁，以及 `archived` 名单）；`--json` 时 stdout 给 `{"ok": false, "reason": "no-idle", "pool": {...}}`（含 `idle` / `running` / `claimed` / `ungrouped` / `archived` / `skipped_self` 桶、`pool_total` 与 `reusable_total`）；若池已满 5 且只剩 ungrouped → `reason: "ungrouped"`（blocked，不新建）。**不占用 running 会话、不改 running 会话标题**。Worker 忙就等它空闲，不因 busy 转走。池规则对任意发起方一致（谁派发都一样，不分 DSH/OpenCode/Codex/Claude Code）。
+- **上下文超限自动重试一次**：`--wait` / `wait` 读到上下文超限（DSH 回合 `CONTEXT_WINDOW_EXCEEDED`；OpenCode / Codex / Claude Code 的错误文本含 context length 类标记，Claude Code 还认 `isApiErrorMessage` / `API Error:`）时，自动归档旧会话 → 新建 `[awf]` 会话 → 改名 → 重发；仅重试一次，`task.overflow_retry` 记 `from` / `to` / `at`。
 - **未归组（ungrouped）**：仅 DSH 有这个概念：会话 `cwd` 在项目里但不在 DSH 工作区 `sessionIds` 里。当前 DSH 没有把已有会话挂进工作区的 RPC（`session/create` 只在新建时 attach），所以池不选它、也不许改 `workspace.json`；列在 `ungrouped` 桶里。重启 DSH 时 bootstrap 会把这类 cwd 明确的会话归进对应工作区。OpenCode / Codex 按会话 directory / cwd 直接判定归属，没有 ungrouped 桶。
-- **已归档（archived）**：绝不选、绝不改标题。DSH：`session/list` 仍会返回已归档会话且 `running=false`，但 `ArchivedSessionGate` 会让发给它的回合直接 `blocked`（不发模型请求、没有回复 —— DEV-253 实测）；判定读 `$DSH_HOME/storages/workspace.json` → `global.archivedSessionIds`，要复用先在 DSH 取消归档（`workspace/unarchiveSession`）。OpenCode：`time.archived`（`GET /api/session` 含归档行）；Codex：`threads.archived`。`pool` 是只读查询（DSH 有池时一次幂等 `workspace/create` 取工作区，不登记任何会话），`skipped_self` 会排除当前会话自身。
+- **已归档（archived）**：绝不选、绝不改标题。DSH：`session/list` 仍会返回已归档会话且 `running=false`，但 `ArchivedSessionGate` 会让发给它的回合直接 `blocked`（不发模型请求、没有回复 —— DEV-253 实测）；判定读 `$DSH_HOME/storages/workspace.json` → `global.archivedSessionIds`，要复用先在 DSH 取消归档（`workspace/unarchiveSession`）。OpenCode：`time.archived`（`GET /api/session` 含归档行）；Codex：`threads.archived`；Claude Code：无原生归档，`awf-peer` 用 `$AWF_PEER_HOME/claude-archived.json` 记退役并 `claude stop`（若在册）+ `claude rm <short>`，转录保留但不再选。`pool` 是只读查询（DSH 有池时一次幂等 `workspace/create` 取工作区，不登记任何会话），`skipped_self` 会排除当前会话自身。
 
 ### 客户端能力矩阵（任意客户端、任意方向同一套规则）
 
-| 能力 | OpenCode | DSH | Codex |
-|---|---|---|---|
-| 已有会话派发 / wait / read | ✅ | ✅ | ✅ |
-| `--title` 会话标题 | ✅ PATCH session | ✅ `session/rename` | ✅ app-server `thread/name/set` |
-| `--worker` 时目标未开客户端自启 | ✅ `opencode service start` | ✅ 打开 App | 不适用（本地会话文件可读） |
-| 派发前确认属于 `--project` | 按会话 directory 校验 | 必须已属于目标项目 DSH 工作区 | 按 rollout cwd / roots 校验 |
-| 结果回传发起会话 | ✅ prompt API | ✅ session/prompt | ✅ exec resume（异步） |
-| 工会项目同步 | ✅ | ✅ | ✅（另含 Claude Code） |
-| 上下文健康（ctx）/ 超限归档重建 | ✅ context usage | ✅ contextPressure | ✅ token_count |
-| 项目级 `[awf]` 复用池 / 上限 5（**per client × project 各 5**）/ `pool` | ✅ `/api/session` + active | ✅ `session/list` + workspace | ✅ `threads` 表 + rollout |
+| 能力 | OpenCode | DSH | Codex | Claude Code |
+|---|---|---|---|---|
+| 已有会话派发 / wait / read | ✅ | ✅ | ✅ | ✅ |
+| `--title` 会话标题 | ✅ PATCH session | ✅ `session/rename` | ✅ app-server `thread/name/set` | ✅ 发送时 `--bg --resume … --name` |
+| `--worker` 时目标未开客户端自启 | ✅ `opencode service start` | ✅ 打开 App | 不适用（本地会话文件可读） | ❌ 不自动启动（转录可读） |
+| 派发前确认属于 `--project` | 按会话 directory 校验 | 必须已属于目标项目 DSH 工作区 | 按 rollout cwd / roots 校验 | 按转录 cwd 校验 |
+| 结果回传发起会话 | ✅ prompt API | ✅ session/prompt | ✅ exec resume（异步） | ❌ 无运行中追加接口；须 `--no-reply` + wait |
+| 工会项目同步 | ✅ | ✅ | ✅ | ✅ |
+| 上下文健康（ctx）/ 超限归档重建 | ✅ context usage | ✅ contextPressure | ✅ token_count | ✅ usage（estimated；窗口启发式） |
+| 项目级 `[awf]` 复用池 / 上限 5（**per client × project 各 5**）/ `pool` | ✅ `/api/session` + active | ✅ `session/list` + workspace | ✅ `threads` 表 + rollout | ✅ 转录 + `agents` |
 
-- 以上能力对**任意客户端、任意方向、任意发起方**都走同一套规则：复用池、改名、项目/工作区归属、上下文健康与超限归档重建、繁忙等待（不占 running、不因 busy 转 default-worker）、不自动新建（除超限回收 / 池上限规则外）、结果回传等，按客户端适配层实现（OpenCode api / DSH Web RPC / Codex threads 表 + app-server + exec）。缺能力时明确报错 / 探测，不静默跳过规则。
-- `claude:<session>` 不是 awf-peer 的会话目标，应走 `claude-run`，目标解析会明确报「不支持的客户端」。
-- 未识别到发起会话（缺 DSH/OpenCode/Codex 会话环境变量）时，`send` 在 stderr 警告本次不会自动回传；可用 `--reply-to` 指定或 `--no-reply` 明确关闭，不能静默跳过。
+- 以上能力对**任意客户端、任意方向、任意发起方**都走同一套规则：复用池、改名、项目/工作区归属、上下文健康与超限归档重建、繁忙等待（不占 running、不因 busy 转 default-worker）、不自动新建（除超限回收 / 池上限规则外）、结果回传等，按客户端适配层实现（OpenCode api / DSH Web RPC / Codex threads 表 + app-server + exec / Claude Code 转录 JSONL + `claude agents` + `--bg`）。缺能力时明确报错 / 探测，不静默跳过规则。
+- **Claude Code 会话客户端边界（DEV-260）**：`claude:<session>` 是 awf-peer 会话目标（`list` / `send` / `wait` / `read` / `pool --client claude`）。但 Claude CLI 没有「向运行中会话追加消息」的接口，`reply=False`：从 Claude Code 发起派发必须显式 `--no-reply`，用 `--wait --json` 或 `awf-peer wait <task_id> --json` 取结果（省略会被拒绝，`--reply-to claude:...` 同样不行）；`--bg --resume` 对仍在 agents 列表中的 idle 会话会复制新 sessionId，脚本会先 `claude stop <short>` 再 resume 以保持同一会话，busy 会话拒绝占用；`--worker` 不自动启动 Claude Code。上下文窗口为估算（标 `estimated`）；没有原生归档（本地 `claude-archived.json` + `claude stop` / `rm`，转录保留但池不再选）。
+- 未识别到发起会话（缺 DSH/OpenCode/Codex/Claude Code 会话环境变量）时，`send` 在 stderr 警告本次不会自动回传；可用 `--reply-to` 指定或 `--no-reply` 明确关闭，不能静默跳过。
 - 任务结果只回发起会话（或 `--reply-to` 指定的会话），不按项目/标题找同名会话；跨客户端方向同样适用。“回传”是发给发起会话的普通消息，不是新派发任务。
 
 ## 二、Claude Code CLI：claude-run

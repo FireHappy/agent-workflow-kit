@@ -20,3 +20,4 @@
 2026-12-26 00:06 | mode=full | task_id=DEV-257 | skill=dev | reason=按老板新规改 worktree 合入措辞为验证 + 独立复核 PASS 后自动合入并清理；涉共享技能/模板/契约与测试，随后 rebase + 自动合入 dev | outcome=进入 current
 2026-12-26 00:19 | mode=full | task_id=DEV-258 | skill=dev | reason=跨客户端池适配实现：改 awf-peer/SKILL/测试，需验证与独立复核（skills/dev 手册） | outcome=recorded
 2026-12-26 01:06 | mode=full | task_id=DEV-259 | skill=dev | reason=池上限口径澄清 + 断言测试 + SKILL 表述（跨多个文件，需测试与独立复核） | outcome=recorded
+2026-12-26 01:20 | mode=full | task_id=DEV-260 | skill=dev | reason=Claude Code 会话客户端与 [awf] 池适配：awf-peer 新适配层（list/send/wait/read、池发现/复用/新建/上限 per client per project、上下文、归档、能力矩阵），跨共享脚本/技能/设计/测试，需完整验证与独立复核 | outcome=进入 current

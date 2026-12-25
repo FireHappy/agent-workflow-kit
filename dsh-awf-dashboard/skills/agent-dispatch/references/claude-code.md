@@ -3,7 +3,7 @@
 # claude-code — 把任务派给本机 Claude Code CLI
 
 **入口**：`<skill-dir>/scripts/claude-run`（`<skill-dir>` = `/Users/chenlin/.agents/skills/agent-dispatch`）。
-**CLI**：`/opt/homebrew/bin/claude`（Claude Code 2.1.353；走 `~/.claude/settings.json` 的 env，网关 `http://127.0.0.1:15721`）。2026-12-21 实测通过；网关没起时请求会失败。
+**CLI**：`/opt/homebrew/bin/claude`（Claude Code 2.1.358；2026-12-26 awf-peer 探针实测，此前 2.1.353 的 claude-run 实测通过；走 `~/.claude/settings.json` 的 env，网关 `http://127.0.0.1:15721`）。网关没起时请求会失败。
 
 ## 模型：默认 = 我们的派发会话模型
 
@@ -53,6 +53,20 @@ printf '%s' "$PROMPT" | "$CLAUDE_RUN" -C /path/to/repo
 用户说「让 Claude Code 做 X」「问问 Claude」「claude code 跑一下」→ 直接派，不二次确认。任务包只写：目标 / 约束 / 验收；分析留给它。
 
 不适用：需要交互式 GUI 点来点去的任务（用 `computer-use` 直接操作 Claude 窗口）、要图片生成的任务。
+
+## awf-peer 会话客户端（`claude:<session-id>`，DEV-260）
+
+`awf-peer` 也能把 Claude Code 的**后台会话**（`claude --bg`，不是 `claude-run` 的一次性调用）当会话目标；一次性 CLI 仍走 `claude-run`。
+
+- **发现**：读 `~/.claude/projects/<encoded-cwd>/<sessionId>.jsonl` 顶层转录，记录的 `cwd` 必须属于 `--project`；运行态与短 id → 完整 id 读 `claude agents --json --all`（`id`、`sessionId`、`name`、`status`、`state`、`pid`）。无 agents 记录的旧转录仍列出（按 idle），发送时再解析完整 sessionId。
+- **标题**：转录里最近一条 `custom-title`（`customTitle`）或 `agent-name`（`agentName`）；都没有时显示 `(untitled)`。只有 `[awf]` 前缀（`is_awf_title`）的进池。
+- **状态**：agents 里 `status=busy` → running（也用于 `pool_running_now` / 繁忙拒绝）；`status=idle` 或 `status` 空 / `state=stopped|failed` → idle，可唤醒。`wait` 读转录新增的 assistant 消息作为结果。
+- **发送**：`claude --bg --resume <完整 sessionId> [--name <标题>] <prompt>`。**注意**：`--bg --resume` 对着仍在 agents 列表里的 idle 会话会**复制成新 sessionId**（stderr 有 `already running … started a copy`）；`awf-peer` 因此先 `claude stop <短id>` 再 resume（同一 sessionId 续上，已验证不会 copy）。running/busy 会话拒绝占用，不改其转录；`--name` 只在发送时生效。
+- **新建**：池空或未满限且无 idle → `claude --bg --name <标题>`（不带 prompt）得到 idle 后台会话，再从 agents 的 `id → sessionId` 取完整 id。不要传 `-p/--print`（`--bg` 与 `--print` 冲突，会明确报错）。
+- **归档**：Claude Code 没有原生归档；`awf-peer` 写 `$AWF_PEER_HOME/claude-archived.json`（`AWF_PEER_HOME` 可覆盖，默认 `~/.agents/.awf-peer`），并 `claude stop`（若在册）+ `claude rm <短id>`。转录文件还在磁盘，但池排除已归档 id（类似 OpenCode / Codex 的 `list` 也会看到历史行）。
+- **上下文**：转录没有 `contextWindow` 字段；tokens 取最近 assistant 的 `message.usage`（`input_tokens + cache_creation_input_tokens + cache_read_input_tokens`）。窗口按模型名启发式：`claude-*` → 200k，`[1m]` 后缀或未知模型 → 1M；`AWF_CLAUDE_CONTEXT_WINDOW` 可覆盖。`list` / `pool --json` 的 context 对象标 `estimated: true`。
+- **能力边界**：Claude Code CLI **没有向运行中会话追加消息的接口**，所以 `CLIENT_CAPABILITIES["claude"]["reply"] = False`：`--reply-to claude:<id>` 在发送前就被拒绝；从 Claude Code 会话发起派发必须 `--no-reply`，再用 `--wait --json` 或 `awf-peer wait <task_id> --json` 取结果。`--worker` 不自动启动 Claude Code（`auto_start=False`）。不能对 busy 会话派发；等它 idle 再试。首轮池只有 `claude --bg` 会话，不建议把交互式 GUI 会话入池。
+- **测试**：`dsh-awf-dashboard/test/awf-peer.test.js` 的 fake Claude fixture 覆盖 list/read、send/wait、busy 拒绝与不占用、池分类/复用/新建/上限 5/上下文过线/auto-reclaim/超限重试一次/归档。
 
 ## 回执与核验（硬规则）
 

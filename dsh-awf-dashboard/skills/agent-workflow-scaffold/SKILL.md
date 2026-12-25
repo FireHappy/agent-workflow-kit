@@ -114,7 +114,7 @@ agent-workflow/
 
 ## 跨项目派发
 
-派发的**完整手册在技能 `agent-dispatch/SKILL.md`**：优先用 `scripts/awf-peer` 向已有 OpenCode/DSH/Codex 会话派发（按客户端优先级选 Worker）；需要一次性 Claude Code / Codex CLI 时用同目录 `claude-run` / `codex-run`。
+派发的**完整手册在技能 `agent-dispatch/SKILL.md`**：优先用 `scripts/awf-peer` 向已有 OpenCode/DSH/Codex/Claude Code 会话派发（按客户端优先级选 Worker；Claude Code 为 `claude --bg` 后台会话）；需要一次性 Claude Code / Codex CLI 时用同目录 `claude-run` / `codex-run`。
 本入口不重复细则（见「禁止事项」）。执行派发时按 AGENTS.md 路由加载 `agent-dispatch/SKILL.md`。
 
 ## 安全

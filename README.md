@@ -98,13 +98,14 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 派发统一由 `agent-dispatch` 技能处理，一个技能覆盖全部通道：
 
 - **已有常驻 Worker / 会话优先**：`~/.agents/skills/agent-dispatch/scripts/awf-peer`
-  - `list --project .` 列出当前项目在 OpenCode / DSH / Codex 的会话与状态
-  - `send --worker <名称> "任务"` 按 Worker 标题/session id 匹配并自动选空闲绑定：OpenCode 来源 OpenCode→DSH→Codex；DSH 来源 DSH→OpenCode→Codex；**Codex 最低**
+  - `list --project .` 列出当前项目在 OpenCode / DSH / Codex / Claude Code 的会话与状态（Claude Code 为 `claude --bg` 后台会话）
+  - `send --worker <名称> "任务"` 按 Worker 标题/session id 匹配并自动选空闲绑定：OpenCode 发起 → OpenCode→DSH→Codex→Claude Code；DSH 发起 → DSH→OpenCode→Codex→Claude Code；Claude Code 发起 → Claude Code→DSH→OpenCode→Codex；其他来源 → DSH→OpenCode→Codex→Claude Code
   - 目标客户端没开时，`send --worker` 会自动启动 DSH / OpenCode 并等它就绪后继续按优先级查找；`AWF_PEER_AUTOSTART=0` 可关闭，`AWF_PEER_START_TIMEOUT`（默认 45s）调就绪等待，`list` 不会启动客户端
-  - `send --title "<新标题>"` 在复用已有会话时、发 prompt 之前先更新会话标题（DSH `session/rename` RPC、OpenCode `PATCH /api/session/{id}`、Codex app-server `thread/name/set`）。给常驻 Worker 用「任务用途」作标题，后续按标题找 Worker 才不会认错
+  - `send --title "<新标题>"` 在复用已有会话时、发 prompt 之前先更新会话标题（DSH `session/rename` RPC、OpenCode `PATCH /api/session/{id}`、Codex app-server `thread/name/set`、Claude Code `claude --bg --resume … --name`）。给常驻 Worker 用「任务用途」作标题，后续按标题找 Worker 才不会认错
   - DSH 会话还必须属于 `--project` 对应的 DSH 项目工作区：`awf-peer` 先 `workspace/create` 校验，不属同一工作区时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错且不发送 prompt（不会直接改运行中的 `workspace.json`）
   - `send` 默认在任务完成/失败/超时后把结果（task_id、状态、摘要）回传到发起会话；`--reply-to <client>:<session>` 可指定，`--no-reply` 关闭；异步派发也会自动回传，同一状态不重复
-  - 规则对任意客户端、任意方向一致（OpenCode / DSH / Codex 任一方发起、派给任一方）；能力差异走适配层（`--client` 可指定池/检测目标），缺能力或探测失败时明确报错，不能静默跳过。项目级 `[awf]` 复用池 / 上限 5（**per (client, project) 各 5，独立计数**）/ 上下文健康 / 超限归档重建对三端均已适配。未识别到发起会话（缺会话环境变量）时 `send` 会警告本次不会自动回传
+  - 规则对任意客户端、任意方向一致（OpenCode / DSH / Codex / Claude Code 任一方发起、派给任一方）；能力差异走适配层（`--client` 可指定池/检测目标），缺能力或探测失败时明确报错，不能静默跳过。项目级 `[awf]` 复用池 / 上限 5（**per (client, project) 各 5，独立计数**）/ 上下文健康 / 超限归档重建对四端均已适配。未识别到发起会话（缺会话环境变量）时 `send` 会警告本次不会自动回传
+  - Claude Code 作为会话客户端（DEV-260）：`claude:<sessionId>` 读 `~/.claude/projects/<encoded-cwd>/*.jsonl` 转录 + `claude agents --json --all` 运行态；`send` 走 `claude --bg --resume`，idle 先 `stop` 再 resume 保持同一 sessionId，busy 拒绝占用；上下文窗口是启发式估算（标 `estimated`）；没有原生归档（本地 `claude-archived.json` + stop/rm）。Claude Code 不能接收自动回传（`reply=False`）——从 Claude Code 发起须 `--no-reply` + `--wait` 或稍后 `awf-peer wait`
   - `wait <task_id>` 取结果、`read` 读最近消息、`status` 看派发任务
 - **没有常驻 Worker 时**：同目录一次性 CLI
   - `claude-run -C <目标目录>`（默认只读，写需 `--write`）

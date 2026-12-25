@@ -8,11 +8,14 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
+| dev | DEV-260 | P1 | review | lead | Claude Code 作为 awf-peer 会话客户端与 [awf] 池适配（agent-manager DEV-010） |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板
 
-（无）
+| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
+|--------|--------|--------|------|-------|------|
+| dev | DEV-260 | P1 | review | lead | Claude Code 作为 awf-peer 会话客户端与 [awf] 池适配（agent-manager DEV-010） |
 
 ## 待处理
 
@@ -31,5 +34,5 @@
 | dev | DEV-253 | P1 | 恢复项目级 [awf] 会话复用池（awf-peer） | 2026-12-25 |
 | dev | DEV-254 | P1 | 上下文过长检测 / 归档重建 + 项目级 [awf] 会话池上限 5（awf-peer） | 2026-12-25 |
 
-*最后更新：2026-12-26 01:26*
+*最后更新：2026-12-26 02:16*
 <!-- awf:status:end -->
