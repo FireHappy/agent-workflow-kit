@@ -2825,6 +2825,9 @@ test('awf-peer: 消息治理 cancel / supersede / TTL 过期 + 结构化回执�
   const env = { ...process.env, AWF_PEER_HOME: home }
   const now = Date.now()
   mkdirSync(join(home, 'tasks'), { recursive: true })
+  // DEV-263：send 会按发起方 cwd 的项目 worker_role 做角色门禁，这里发起方视作 Manager
+  mkdirSync(join(home, 'agent-workflow'), { recursive: true })
+  writeFileSync(join(home, 'agent-workflow', 'project.yaml'), 'worker_role: manager\n')
   const mk = (task) => writeFileSync(join(home, 'tasks', task.task_id + '.json'), JSON.stringify({
     client: 'dsh', session_id: 'ses', project: '/tmp/proj', message: 'do', status: 'running',
     created_at: now, updated_at: now, result: null, error: null, ...task,
