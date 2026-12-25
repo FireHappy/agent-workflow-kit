@@ -911,6 +911,123 @@ test('awf-peer: 目标客户端缺 --title 能力时明确报错且不派发', a
   }
 })
 
+test('awf-peer: --worker 选中 Codex 后 --title 同样明确报错且不落 task', async () => {
+  const fixture = await makeFixture()
+  seedDshWorkspace(fixture)
+  try {
+    const before = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
+    const sent = await runPeer(
+      ['send', '--worker', 'pet-worker-codex', 'worker title reject', '--title', '不应该成功',
+        '--project', fixture.project, '--json'],
+      { ...fixture.env, AWF_PEER_CALLER: 'dsh' },
+      fixture.project,
+    )
+    assert.equal(sent.code, 1)
+    assert.match(sent.stderr, /codex 不支持修改会话标题/)
+    const after = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
+    assert.equal(after, before)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 空 --title 明确报错，不静默当未传', async () => {
+  const fixture = await makeFixture()
+  try {
+    const before = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
+    const sent = await runPeer(
+      ['send', 'opencode:ses_test', 'empty title', '--title', '', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(sent.code, 1)
+    assert.match(sent.stderr, /--title 不能为空/)
+    const after = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
+    assert.equal(after, before)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 非 DSH 目标也拒绝跨项目会话派发', async () => {
+  const fixture = await makeFixture()
+  const other = join(fixture.base, 'other-project')
+  mkdirSync(other, { recursive: true })
+  try {
+    const before = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
+    const oc = await runPeer(
+      ['send', 'opencode:ses_test', 'cross project oc', '--project', other, '--json'],
+      fixture.env, other,
+    )
+    assert.equal(oc.code, 1)
+    assert.match(oc.stderr, /OpenCode 会话 ses_test 不属于项目/)
+    const cx = await runPeer(
+      ['send', 'codex:' + fixture.codexSession, 'cross project cx', '--project', other, '--json'],
+      fixture.env, other,
+    )
+    assert.equal(cx.code, 1)
+    assert.match(cx.stderr, /Codex 会话 .* 不属于项目/)
+    const after = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
+    assert.equal(after, before, '跨项目拒绝要发生在落 task 前')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: OpenCode 发起 → Codex 目标，结果只回 OpenCode 发起会话', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = { ...fixture.env, AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller' }
+    const sent = await runPeer(
+      ['send', 'codex:' + fixture.codexSession, 'opencode to codex task', '--project', fixture.project,
+        '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const done = JSON.parse(sent.stdout)
+    assert.equal(done.client, 'codex')
+    assert.equal(done.reply.client, 'opencode')
+    assert.equal(done.reply.session_id, 'ses_caller')
+    assert.deepEqual(done.reply.sent_statuses, ['done'])
+    const callbacks = opencodeCallbacks(fixture)
+    assert.equal(callbacks.length, 1)
+    assert.equal(callbacks[0].path, '/api/session/ses_caller/prompt')
+    assert.match(callbacks[0].data.text, /opencode to codex task/)
+    assert.match(callbacks[0].data.text, /done|完成/)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: DSH 发起 → Codex 目标，结果只回 DSH 发起会话', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = { ...fixture.env, AWF_PEER_CALLER: 'dsh', DSH_SESSION_ID: 'session-caller' }
+    const sent = await runPeer(
+      ['send', 'codex:' + fixture.codexSession, 'dsh to codex task', '--project', fixture.project,
+        '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const done = JSON.parse(sent.stdout)
+    assert.equal(done.client, 'codex')
+    assert.equal(done.reply.client, 'dsh')
+    assert.equal(done.reply.session_id, 'session-caller')
+    assert.deepEqual(done.reply.sent_statuses, ['done'])
+    const callbacks = (fixture.dshState.prompts || []).filter((item) => item.sessionId === 'session-caller')
+    assert.equal(callbacks.length, 1)
+    assert.match(callbacks[0].text, /dsh to codex task/)
+    assert.match(callbacks[0].text, /done|完成/)
+    assert.ok(!callbacks.some((item) => item.sessionId === 'session-dsh-1'), 'DSH 目标任务会话不应收到回传')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
 test('awf-peer: 无发起会话身份时警告不会静默跳过回传', async () => {
   const fixture = await makeFixture()
   try {
@@ -921,6 +1038,15 @@ test('awf-peer: 无发起会话身份时警告不会静默跳过回传', async (
     assert.equal(sent.code, 0, sent.stderr)
     assert.match(sent.stderr, /未识别到发起会话/)
     assert.equal(JSON.parse(sent.stdout).reply, undefined)
+
+    const silent = await runPeer(
+      ['send', 'opencode:ses_test', 'no caller no-reply task', '--no-reply', '--project', fixture.project,
+        '--wait', '--timeout', '10', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(silent.code, 0, silent.stderr)
+    assert.doesNotMatch(silent.stderr, /未识别到发起会话/)
+    assert.equal(JSON.parse(silent.stdout).reply, undefined)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

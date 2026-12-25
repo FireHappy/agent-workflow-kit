@@ -205,6 +205,23 @@ def path_in_project(cwd: Optional[str], project: str) -> bool:
     return rc == rp or rc.startswith(rp + os.sep)
 
 
+def assert_session_in_project(client: str, project: str, session_id: str) -> None:
+    """OpenCode / Codex 也必须在派发前确认目标会话属于 --project（不能只靠列表筛选）。"""
+    if client == "opencode":
+        sessions = opencode_list(project, 100000)
+    elif client == "codex":
+        sessions = codex_list(project, 100000)
+    else:
+        return
+    if any(session.get("session_id") == session_id for session in sessions):
+        return
+    label = {"opencode": "OpenCode", "codex": "Codex"}.get(client, client)
+    raise PeerError(
+        f"{label} 会话 {session_id} 不属于项目 {project}（按会话目录 / cwd 过滤）；"
+        "拒绝跨项目派发。请用 `awf-peer list --project` 查看该项目的会话。"
+    )
+
+
 def short_text(text: Optional[str], limit: int = 60) -> str:
     value = re.sub(r"\s+", " ", str(text or "")).strip()
     return value if len(value) <= limit else value[: limit - 1] + "…"
@@ -402,7 +419,7 @@ def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
             else:
                 continue
         except PeerError as error:
-            if client not in ("opencode", "dsh") or not auto_start_enabled():
+            if not client_capability(client, "auto_start") or not auto_start_enabled():
                 warnings.append(f"{client}: {error}")
                 continue
             started, start_error = ensure_client_started(client, project)
@@ -2043,8 +2060,11 @@ def dispatch(client: str, session_id: str, project: str, message: str,
              title: Optional[str] = None) -> dict:
     if client not in CLIENTS:
         raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
-    if title:
+    if title is not None:
+        if not str(title).strip():
+            raise PeerError("--title 不能为空；不修改标题请去掉 --title")
         require_title_capability(client)
+    assert_session_in_project(client, project, session_id)
     task = {
         "task_id": new_task_id(),
         "client": client,
@@ -2501,7 +2521,7 @@ def cmd_send(args) -> int:
                 reply_target = detect_caller_session()
         except PeerError as error:
             raise PeerError(f"回传目标无效：{error}")
-    if reply_target is None:
+    if reply_target is None and not args.no_reply:
         print(
             "awf-peer: 未识别到发起会话（缺少 DSH/OpenCode/Codex 会话环境变量）；"
             "本次不会自动回传结果。可用 --reply-to <client>:<session_id> 指定，"

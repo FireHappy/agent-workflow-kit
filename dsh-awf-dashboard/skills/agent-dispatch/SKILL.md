@@ -98,12 +98,14 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 | 已有会话派发 / wait / read | ✅ | ✅ | ✅ |
 | `--title` 会话标题 | ✅ | ✅ | ❌ 明确报错（落 task 前拒绝） |
 | `--worker` 时目标未开客户端自启 | ✅ `opencode service start` | ✅ 打开 App | 不适用（本地会话文件可读） |
-| 归入项目工作区 | project 按目录 | 必须已属于目标项目 DSH 工作区 | 按会话 cwd |
+| 派发前确认属于 `--project` | 按会话 directory 校验 | 必须已属于目标项目 DSH 工作区 | 按 rollout cwd / roots 校验 |
 | 结果回传发起会话 | ✅ prompt API | ✅ session/prompt | ✅ exec resume（异步） |
-| 四端工会同步 | ✅ | ✅ | ✅（另含 Claude Code） |
+| 工会项目同步 | ✅ | ✅ | ✅（另含 Claude Code） |
+| 上下文健康（ctx）/ 超限归档重建 | ❌ 未适配（ctx 显示 `-`） | ✅ contextPressure | ❌ 未适配（ctx 显示 `-`） |
+| 项目级 `[awf]` 复用池 / 上限 5 / `pool` | ❌ 未适配（池只有 DSH） | ✅ | ❌ 未适配（池只有 DSH） |
 
-- 以上规则不区分方向和发起方：OpenCode / DSH / Codex 任一方发起、派给任一方都走同一套标题、工作区、上下文占用、繁忙等待、复用池与回传约束；不因发起方或目标客户端不同而跳过。
-- 能力差异走适配层并**显式报错**：Codex 无标题能力，`--title` 直接报错且不落 task；`claude:<session>` 不是 awf-peer 的会话目标，应走 `claude-run`，目标解析会明确报「不支持的客户端」。
+- 以上**已适配的能力**对任意方向和发起方一致：标题、工作区、繁忙等待与回传等规则，OpenCode / DSH / Codex 任一方发起、派给任一方都走同一套约束，不因方向跳过（如 Codex 无标题就明确拒绝）。**项目级 `[awf]` 复用池 / 上限 5、上下文健康 / 超限归档重建目前只适配 DSH**（其他客户端无此能力，`ctx` 显示 `-`），属明确未适配的能力差异，不是放宽其他约束。
+- 已知能力差异走适配层并**显式报错**：Codex 无标题能力，`--title` 直接报错且不落 task；`claude:<session>` 不是 awf-peer 的会话目标，应走 `claude-run`，目标解析会明确报「不支持的客户端」。
 - 未识别到发起会话（缺 DSH/OpenCode/Codex 会话环境变量）时，`send` 在 stderr 警告本次不会自动回传；可用 `--reply-to` 指定或 `--no-reply` 明确关闭，不能静默跳过。
 - 任务结果只回发起会话（或 `--reply-to` 指定的会话），不按项目/标题找同名会话；跨客户端方向同样适用。“回传”是发给发起会话的普通消息，不是新派发任务。
 
