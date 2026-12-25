@@ -104,7 +104,7 @@ awf — agent workflow framework
       --role 能力自述（一句话）写入 project.yaml 的 role 字段作为 worker 名牌，
              init 即带能力定义；缺省保留空 role 键，可稍后在 project.yaml 补充。
       --keep-docs  已存在的 README.md 与旧 workflows/*.md 不覆盖（迁移旧项目用）。
-      --no-register 不写入全局索引（默认自动登记，便于跨项目检索）。
+      --no-register 不写入工会（全局项目索引；默认自动登记，便于跨项目检索）。
       --gitignore  把本机私有工作流写入目标 .gitignore（/agent-workflow/、
              /AGENTS.md、/CLAUDE.md，根锚定；幂等）——团队项目不想把私有
              工作流入库时使用；仅影响入库/上传，工作流照常启用；存量项目可用
@@ -118,7 +118,7 @@ awf — agent workflow framework
 
   awf bootstrap
       按当前 project.yaml 重建 AGENTS.md 受控区块（只替换区块，不动其他内容）。
-      若项目已在全局索引中，会顺带刷新其路径与别名。
+      若项目已在工会（全局项目索引）中，会顺带刷新其路径与别名。
 
   awf check [--with-smoke]
       校验框架完整性、AGENTS.md 入口新鲜度、进行中任务的必填字段、
@@ -175,7 +175,7 @@ awf — agent workflow framework
       类问题用 awf status 重生成（validate 不代劳）。
 
   awf register
-      把当前项目登记到全局索引（~/.agents/projects.tsv 与 AGENTS.md）。
+      把当前项目登记到工会（全局项目索引：~/.agents/projects.tsv 与 AGENTS.md）。
 
   awf projects
       打印已登记的项目（别名 → 路径 → 角色；角色来自各项目 project.yaml 的
@@ -872,12 +872,12 @@ EOF
 
   if [ "$no_register" -eq 0 ] && [ "${AWF_NO_REGISTER:-0}" != "1" ]; then
     if ( cd "$target" && ~/.agents/skills/agent-workflow-scaffold/bin/awf register >/dev/null ); then
-      say "已写入全局索引：$AGENTS_HOME/AGENTS.md（可用 awf projects / awf find 检索）"
+      say "已写入工会（全局项目索引）：$AGENTS_HOME/AGENTS.md（可用 awf projects / awf find 检索）"
     else
-      warn "全局索引写入失败；框架已生成，可稍后运行 ~/.agents/skills/agent-workflow-scaffold/bin/awf register"
+      warn "工会（全局项目索引）写入失败；框架已生成，可稍后运行 ~/.agents/skills/agent-workflow-scaffold/bin/awf register"
     fi
   else
-    say "已跳过全局索引登记（--no-register）"
+    say "已跳过工会（全局项目索引）登记（--no-register）"
   fi
 
   if [ -z "$role" ]; then
@@ -965,9 +965,9 @@ cmd_bootstrap() {
 
   if is_registered; then
     if write_registration; then
-      say "已刷新全局索引：$P_ID → $PWD"
+      say "已刷新工会（全局项目索引）：$P_ID → $PWD"
     else
-      warn "全局索引刷新失败（不影响本次 bootstrap）"
+      warn "工会（全局项目索引）刷新失败（不影响本次 bootstrap）"
     fi
   fi
 }
@@ -2341,7 +2341,7 @@ write_registry_index() {
   fi
   mkdir -p "$AGENTS_HOME"
   {
-    printf '## 项目索引（awf 生成，勿手改）\n\n'
+    printf '## 工会（awf 生成，勿手改）\n\n'
     printf '| 项目ID | 别名 | 路径 | 入口 |\n'
     printf '|--------|------|------|------|\n'
     while IFS='|' read -r rid ralias rpath rentry; do
@@ -2358,7 +2358,7 @@ write_registry_index() {
 
   if [ ! -f "$REGISTRY_INDEX" ]; then
     {
-      printf '# 全局项目索引\n\n'
+      printf '# 工会（全局项目索引）\n\n'
       printf '> 由 `awf register` 维护，只放指针，不写项目细节。\n\n'
       printf '<!-- awf:projects:begin -->\n'
       cat "$block"
@@ -2410,12 +2410,12 @@ cmd_register() {
 
   write_registration
   say "已登记：$P_ID → $root"
-  say "全局索引：$REGISTRY_INDEX"
+  say "工会（全局项目索引）：$REGISTRY_INDEX"
   role="$(yaml_get role "agent-workflow/project.yaml")"
   if [ -n "$role" ]; then
     say "已登记 worker 名牌：$role"
   else
-    say "提示：可在此项目 project.yaml 添加 role 字段作为 worker 名牌（一句话自述；router 检索工作群时可见）"
+    say "提示：可在此项目 project.yaml 添加 role 字段作为 worker 名牌（一句话自述；router 检索工会时可见）"
   fi
 }
 

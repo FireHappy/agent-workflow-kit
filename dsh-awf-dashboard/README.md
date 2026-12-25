@@ -11,9 +11,9 @@ agent-workflow 工作流看板（DSH 客户端插件）：在处理需求时，�
 
 - 数据源：各项目的 `agent-workflow/tasks/{dev,debug,docs}/{todo,current,done}.md` 与 `status.md`（账本读取只读；交互写操作走下方安全路由）
 - 服务端路由（全部走宿主连接认证围栏，错误统一 `{ok:false, error:{code,message}}`）：
-  - `GET  /awf/projects`（全局索引）
+  - `GET  /awf/projects`（工会）
   - `GET  /awf/ledger?path=<项目根>`（账本看板；未初始化项目返回 400 bad-request 或缺省标识，前端据此显示初始化引导）
-  - `POST /awf/init`（未初始化引导：生成骨架，白名单 = 绝对路径 ∧（全局索引 ∨ 客户端上报 workspaceRoot），零外部命令）
+  - `POST /awf/init`（未初始化引导：生成骨架，白名单 = 绝对路径 ∧（工会 ∨ 客户端上报 workspaceRoot），零外部命令）
   - `POST /awf/init/agent`（DEV-183 起初始化与升级一致：**注入主会话**由当前会话 agent 完整配置；body `{path, workspaceRoot, sessionId, gitignore?}`，`gitignore: true` 时指令附加「写入 .gitignore 忽略工作流」步骤）
   - `POST /awf/task/start`（开始任务：todo 表格行 → current.md active 任务块）
   - `GET  /awf/archive?path=&id=`（归档只读查看：done 表格行 + 完整任务块原文）
@@ -21,7 +21,7 @@ agent-workflow 工作流看板（DSH 客户端插件）：在处理需求时，�
   - `POST /awf/task`（当前任务：body `{path, type, id, action: update|pause|resume, fields?}`；update 的 fields 用中文字段键，`描述` 映射任务块标题；pause↔blocked、resume↔active）
   - `GET  /awf/source?path=&type=&file=`（只读 .md 源文件：type 白名单 dev/debug/docs、file 白名单 todo/current/done，absPath 服务端固定拼接；→ {ok, source:{type,file,absPath,content}}）
   - `POST /awf/task/delete/dry-run` / `POST /awf/task/delete/execute`（删除任务回退：dry-run 文件清单 → 前端弹框二次确认 → execute）
-  - `POST /awf/register`（DEV-035 登记当前项目：已有 agent-workflow/ 直接写全局索引；没有则先初始化骨架再登记；body `{path, workspaceRoot, local}`，白名单与 `/awf/init` 相同；`local: true` → project.yaml 写 `track: false` + `.gitignore` 追加 `# awf:local-begin` 忽略区块 `/agent-workflow/` `/AGENTS.md` `/CLAUDE.md`；顺带补齐缺失的 `scaffold_version`）
+  - `POST /awf/register`（DEV-035 登记当前项目：已有 agent-workflow/ 直接写工会；没有则先初始化骨架再登记；body `{path, workspaceRoot, local}`，白名单与 `/awf/init` 相同；`local: true` → project.yaml 写 `track: false` + `.gitignore` 追加 `# awf:local-begin` 忽略区块 `/agent-workflow/` `/AGENTS.md` `/CLAUDE.md`；顺带补齐缺失的 `scaffold_version`）
   - `POST /awf/upgrade`（DEV-035 框架升级：版本落后时向 agent 注入升级意图（不直接改文件），409 up-to-date 表示已最新；升级由 agent 执行并跑 `awf check` 验证，插件经 SSE/轮询刷新状态）
   - `GET  /awf/ledger` 响应附带 `versions`（DEV-035 版本监测；DEV-205 双版本模型：`{status: latest|outdated|unknown, installed, scaffold, latestAWF, latestRelease, latestFramework, installedFramework, skillVersion, upgradeTo}`，技能版本 `skillVersion` = 插件 `dsh-awf-dashboard/package.json` version（DEV-217 唯一信号；不再读技能实体 VERSION），骨架版本 `latestFramework`/`installedFramework` = `agent-workflow/FRAMEWORK_VERSION`（项目实例）与 `templates/FRAMEWORK_VERSION`（模板源；技能实体优先、回退 kit 仓库；outdated/upgrade 判定依据；双方骨架版可读 → 骨架差量判定，存量无骨架版 → 回退 `AWF_VERSION` 代次 → 发布版 semver → `scaffold_version`））
 - 客户端：右侧边栏页签，SSE 驱动刷新 + 15s 兜底轮询（面板不可见时暂停）+ 手动刷新；只跟随当前会话项目，无项目下拉选择器
@@ -68,7 +68,7 @@ pnpm add file:/绝对路径/agent-workflow-kit/dsh-awf-dashboard
 - **待办列表（只读）**：dev/debug/docs 三态切换器（默认 dev）展示未开始任务表格行（类型 / ID / 描述 / 优先级），无新增/编辑/删除/开始按钮；该类型无行时显示空态（「该类型暂无未开始任务」）；todo.md 是表格行格式、无 checkbox，不渲染待办进度条
 - **源文件面板**（`GET /awf/source?path=&type=&file=`，服务端能力保留）：面板可查看/编辑 `.md` 原文并保存写回；DEV-044 起看板行上不再暴露「源文件」按钮（纯看板），面板仅由内部程序逻辑触发
 - 最近完成：done.md 归档记录（**行式** 4/5/6 列摘要行 + **块式** `## [ID]` 任务块合并去重、块式优先；块仅统计状态=完成/取消，日期取 归档日期 > 完成日期 > 最近更新/Last Updated）全局按完成日期倒序**仅显示前 5 条**（日期 / ID / 描述排版），每条可点击弹出**归档查看**弹层（done 表格行 + 完整任务块 markdown 原文；归档未保留任务块的显示「该任务归档时未保留详细任务块，仅摘要」并仍展示摘要行与日期），可关闭返回
-- **登记当前项目**（DEV-035，`POST /awf/register`）：空索引 / 未命中态不再只提示「先运行 awf register」——面板直接给出「登记当前项目」按钮（带当前会话目录提示）。已有 `agent-workflow/` 直接登记进全局索引；没有则服务端先初始化骨架再登记；成功后自动选中并加载账本。旁路「仅本地（不推送到远端）」勾选：登记时写 `track: false` + `.gitignore` 忽略区块，工作流痕迹不进 git。手动「刷新」按钮现在同时重取项目索引（修复挂载后索引陈旧不更新的问题）
+- **登记当前项目**（DEV-035，`POST /awf/register`）：空索引 / 未命中态不再只提示「先运行 awf register」——面板直接给出「登记当前项目」按钮（带当前会话目录提示）。已有 `agent-workflow/` 直接登记进工会；没有则服务端先初始化骨架再登记；成功后自动选中并加载账本。旁路「仅本地（不推送到远端）」勾选：登记时写 `track: false` + `.gitignore` 忽略区块，工作流痕迹不进 git。手动「刷新」按钮现在同时重取工会（修复挂载后索引陈旧不更新的问题）
 - **版本监测（双版本模型，DEV-205）**：账本头部项目卡显示项目工作流与 kit 框架的版本关系（技能版本 chip 常显 `技能版本 v{skillVersion}`；骨架版本 chip `latest` 绿点「工作流已最新」/ `outdated` 黄点「工作流可升级（骨架 vX → vY）」/ `unknown` 提示登记 kit）。outdated 判定只看**骨架版本差量**（`FRAMEWORK_VERSION` semver），技能更新不触发项目 outdated；存量项目无骨架版时回退 `AWF_VERSION` 代次 → 发布版 semver 判定，upgradeTo 提示「骨架版本迁移，awf upgrade 补写」。「去升级」只注入 agent 升级意图（`POST /awf/upgrade`），升级由 agent 执行并跑 `awf check` 验证；面板不执行升级，经 SSE/轮询在 `versions.status` 变 `latest` 时自动退出「升级中」态
 
 ## 默认锚定（DEV-019）
@@ -86,8 +86,8 @@ pnpm add file:/绝对路径/agent-workflow-kit/dsh-awf-dashboard
 workspaceRoot 白名单，未登记项目同样能初始化/查看）。**不再有项目选择器与
 localStorage 手动选择**：始终跟随当前会话，换会话即自动切换账本。
 
-锚定结果同时作为 `workspaceRoot` 随写接口上报——未初始化项目不在全局索引里时，
-服务端白名单靠它放行（`绝对路径 ∧（全局索引 ∨ workspaceRoot）`）。
+锚定结果同时作为 `workspaceRoot` 随写接口上报——未初始化项目不在工会里时，
+服务端白名单靠它放行（`绝对路径 ∧（工会 ∨ workspaceRoot）`）。
 
 ## 卸载
 

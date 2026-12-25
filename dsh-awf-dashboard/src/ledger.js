@@ -1732,7 +1732,7 @@ export function upsertRegistryRows(rows, row) {
 /** 重建 AGENTS.md 受控区块文本（与 bin/awf write_registry_index 格式一致）。 */
 export function renderIndexBlock(rows) {
   const lines = [
-    '## 项目索引（awf 生成，勿手改）',
+    '## 工会（awf 生成，勿手改）',
     '',
     '| 项目ID | 别名 | 路径 | 入口 |',
     '|--------|------|------|------|',

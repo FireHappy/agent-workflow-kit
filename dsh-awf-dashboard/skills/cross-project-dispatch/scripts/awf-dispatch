@@ -163,7 +163,7 @@ def resolve_target(value: str) -> Path:
     registry = agents_home() / "projects.tsv"
     if not registry.is_file():
         raise DispatchError(
-            "未找到全局索引 ~/.agents/projects.tsv；先在目标项目运行 awf register"
+            "未找到工会（全局项目索引）~/.agents/projects.tsv；先在目标项目运行 awf register"
         )
 
     exact = []
@@ -184,11 +184,11 @@ def resolve_target(value: str) -> Path:
 
     candidates = exact or loose
     if not candidates:
-        raise DispatchError(f"未找到项目：{value}（检查 awf projects / 全局索引）")
+        raise DispatchError(f"未找到项目：{value}（检查 awf projects / 工会）")
     project_id, path = candidates[0]
     target = Path(path).expanduser().resolve()
     if not target.is_dir():
-        raise DispatchError(f"索引里的路径不存在：{target}（先运行 awf bootstrap / register）")
+        raise DispatchError(f"工会里的路径不存在：{target}（先运行 awf bootstrap / register）")
     return target
 
 

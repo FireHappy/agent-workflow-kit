@@ -1,6 +1,6 @@
 # agent-workflow-kit
 
-一套与 harness 无关的 agent 工作流脚手架：任务账本 + 流程规范 + 仓库根 `AGENTS.md` 入口 + 全局项目索引。
+一套与 harness 无关的 agent 工作流脚手架：任务账本 + 流程规范 + 仓库根 `AGENTS.md` 入口 + 工会（全局项目索引）。
 
 - **一份技能，N 个项目**：技能只提供生成器与模板，项目事实写在各自的 `project.yaml`。
 - **生成器在内，入口在外**：`AGENTS.md` 是产物，落在工作流目录之外，Codex / DSH / Claude Code 都能直接读。
@@ -18,7 +18,7 @@ agent-workflow-kit/
 │   └── skills/              # 框架技能 agent-workflow-scaffold（SKILL.md / bin/awf / templates/ / test/）+ 8 个流程技能（同级平铺）
 ├── codex-awf-dashboard/     # Codex MCP App 插件（看板 + 工具）
 ├── opencode-awf-dashboard/  # OpenCode Desktop GUI 插件（只读工作流看板，contract 1.22）
-├── test/                    # 冒烟 / 升级回归 / 全局索引并发测试
+├── test/                    # 冒烟 / 升级回归 / 工会并发测试
 ├── docs/design.md           # 设计取舍（含激活式 Router 协议）
 ├── install.sh               # 单源软链安装到 ~/.agents/skills/（唯一技能入口）
 └── agent-workflow/          # kit 自身工作流账本与骨架（发布版本锚点 = dsh-awf-dashboard/package.json，DEV-219）
@@ -99,7 +99,7 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 
 当任务目标在另一个仓库时，先检查目标是否有工作流、是否已登记为当前 harness 的工作区；都满足后，优先在**目标工作区的会话**中执行，而不是默认 headless。
 
-派发遵循**激活式 router** 协议：路由能力只在直接面对**用户原始请求**的节点临时激活（任务票据头部带「来源：用户 | 工作流」标记，缺省=用户，向后兼容）；「来源：工作流」票据允许按需继续转派（深度不限），转派时在票据头部更新「路由裁决」，来源=工作流的再次派发只提示核对转派理由、不拦截。每个 worker 可在项目 `project.yaml` 填 `role` 作**名牌**（一句话自述，`awf find` / `awf projects` 检索时带出；缺省回退 name），router 检索工作群时可见。设计权衡与「激活派发 / 转派被拒」两段示意见 [docs/design.md](docs/design.md)「激活式 Router」，名牌说明见同文「worker 名牌（role）」，票据来源字段与派发器校验见 [skills/cross-project-dispatch/SKILL.md](skills/cross-project-dispatch/SKILL.md)「任务票据来源」。`templates/AGENTS.md.tmpl` 任务路由段与`skills/cross-project-dispatch/SKILL.md` 已内置同一规则。
+派发遵循**激活式 router** 协议：路由能力只在直接面对**用户原始请求**的节点临时激活（任务票据头部带「来源：用户 | 工作流」标记，缺省=用户，向后兼容）；「来源：工作流」票据允许按需继续转派（深度不限），转派时在票据头部更新「路由裁决」，来源=工作流的再次派发只提示核对转派理由、不拦截。每个 worker 可在项目 `project.yaml` 填 `role` 作**名牌**（一句话自述，`awf find` / `awf projects` 检索时带出；缺省回退 name），router 检索工会时可见。设计权衡与「激活派发 / 转派被拒」两段示意见 [docs/design.md](docs/design.md)「激活式 Router」，名牌说明见同文「worker 名牌（role）」，票据来源字段与派发器校验见 [skills/cross-project-dispatch/SKILL.md](skills/cross-project-dispatch/SKILL.md)「任务票据来源」。`templates/AGENTS.md.tmpl` 任务路由段与`skills/cross-project-dispatch/SKILL.md` 已内置同一规则。
 
 ```bash
 ~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch <别名|目录> <任务文件>
@@ -111,9 +111,11 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 
 四道前置门、回退矩阵与任务包格式见技能 `skills/cross-project-dispatch/SKILL.md`（DSH 顶层技能）。
 
-## 全局索引
+## 工会（全局项目索引）
 
-`awf init` 默认把项目登记到 `~/.agents/projects.tsv`，并生成 `~/.agents/AGENTS.md`（用户级上下文，DSH 在任何会话都会注入）。
+**「工会」是工作流注册表的正式名称**（「工会表」「工会信息表」也认），指的就是 `awf register` 维护的全局项目索引：`~/.agents/projects.tsv`（数据）+ `~/.agents/AGENTS.md` 的受控区块（视图）。`awf projects` / `awf find` 查阅的就是工会；本文的「工会」与「全局项目索引」是同一个东西，不是两层结构。
+
+`awf init` 默认把项目登记到工会：写入 `~/.agents/projects.tsv`，并生成 `~/.agents/AGENTS.md`（用户级上下文，DSH 在任何会话都会注入）。
 
 ```bash
 awf register              # 手工补登记
@@ -128,9 +130,9 @@ awf find 系统组件          # 别名 → 路径
 ## 测试
 
 ```bash
-bash test/smoke.sh        # init / check / status / bootstrap / --force / 全局索引 / 派发 CLI / 迁移修复指引 / locale 回归
+bash test/smoke.sh        # init / check / status / bootstrap / --force / 工会（全局索引） / 派发 CLI / 迁移修复指引 / locale 回归
 bash test/upgrade.sh      # awf upgrade：干净升级 / 旧账本迁移 / 自定义门禁保留 / 边界拒绝
-bash test/registry-concurrency.sh  # 全局索引并发写入无丢失更新
+bash test/registry-concurrency.sh  # 工会（全局索引）并发写入无丢失更新
 ```
 
 冒烟测试已并入日常门禁：`awf check` 默认在校验末尾提示运行 smoke，`awf check --with-smoke` 全过后自动执行；`awf install-hooks` 可安装 git pre-commit 钩子（提交前自动跑 `check_workflow.sh`，未过即拒绝）。locale 相关说明与门禁细节见 [agent-workflow/memory/history/macOS_awk_locale_enforcement_2026-11-04.md](agent-workflow/memory/history/macOS_awk_locale_enforcement_2026-11-04.md)。
