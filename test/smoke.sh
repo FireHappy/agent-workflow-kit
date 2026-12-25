@@ -1514,5 +1514,131 @@ for f in "$PROJ/AGENTS.md" "$PROJ/agent-workflow/README.md" "$KIT_DIR/AGENTS.md"
   fi
 done
 
+# 38. DEV-262：跨 worktree 原子任务号分配器 awf task-id + 重号门禁
+assert_grep 'awf task-id' "$SKILLS_DIR/agent-workflow-scaffold/bin/awf" "DEV-262 awf 用法含 task-id"
+assert_grep 'awf task-id' "$SKILLS_DIR/dev/SKILL.md" "DEV-262 dev 技能写 awf task-id"
+assert_grep 'awf task-id' "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-262 agent-dispatch 写 awf task-id"
+assert_grep 'awf task-id' "$SKILLS_DIR/team-flow/SKILL.md" "DEV-262 team-flow 写 awf task-id"
+assert_grep 'awf task-id' "$SKILLS_DIR/agent-workflow-scaffold/references/workflow-contract.md" "DEV-262 workflow-contract 写 awf task-id"
+assert_grep 'awf task-id <type>' "$SKILLS_TPL/AGENTS.md.tmpl" "DEV-262 AGENTS 模板写 awf task-id"
+assert_grep 'Manager 派发只给 Manager 跟踪票据号' "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-262 agent-dispatch 写 Manager 不指定任务号"
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_grep 'awf task-id' "$KIT_DIR/agent-workflow/README.md" "DEV-262 kit README 写 awf task-id"
+  assert_grep 'awf task-id' "$KIT_DIR/AGENTS.md" "DEV-262 kit 入口含 awf task-id"
+fi
+if command -v git >/dev/null 2>&1; then
+  TID_PROJ="$TMP/tidproj"
+  TID_WT="$TMP/tidproj-wt"
+  "$SKILLS_BIN" init "$TID_PROJ" --name "任务号项目" --no-register >/dev/null 2>&1
+  git -C "$TID_PROJ" init -q >/dev/null 2>&1
+  git -C "$TID_PROJ" add -A >/dev/null 2>&1
+  git -C "$TID_PROJ" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+    commit -qm init >/dev/null 2>&1
+  tid_peek="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id --peek dev 2>/dev/null )"
+  tid_peek2="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id --peek dev 2>/dev/null )"
+  if [ "$tid_peek" = "DEV-001" ] && [ "$tid_peek2" = "DEV-001" ]; then
+    ok "DEV-262 --peek 返回下一个号且不占号"
+  else
+    bad "DEV-262 --peek 异常（$tid_peek / $tid_peek2）"
+  fi
+  tid_1="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id dev 2>/dev/null )"
+  tid_2="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id dev 2>/dev/null )"
+  if [ "$tid_1" = "DEV-001" ] && [ "$tid_2" = "DEV-002" ]; then
+    ok "DEV-262 task-id 按类型单调递增（DEV-001 → DEV-002）"
+  else
+    bad "DEV-262 task-id 递增异常（$tid_1 / $tid_2）"
+  fi
+  if git -C "$TID_PROJ" worktree add "$TID_WT" -b feat/WT-tidprobe >/dev/null 2>&1; then
+    mkdir -p "$TID_WT/agent-workflow/tasks/dev/current"
+    printf '## [DEV-050] 别处 worktree 占号\n\n### 下一步\n- probe\n' > "$TID_WT/agent-workflow/tasks/dev/current/DEV-050.md"
+    tid_wt="$( cd "$TID_WT" && "$SKILLS_BIN" task-id --peek dev 2>/dev/null )"
+    if [ "$tid_wt" = "DEV-051" ]; then
+      ok "DEV-262 task-id 扫描别的 worktree 未提交账本（看见 DEV-050 → 发 DEV-051）"
+    else
+      bad "DEV-262 task-id 没看到别的 worktree 的号（得到 $tid_wt）"
+    fi
+    : > "$TMP/tid-par.out"
+    for i in 1 2 3 4 5 6 7 8; do
+      ( cd "$TID_PROJ" && "$SKILLS_BIN" task-id dev >> "$TMP/tid-par.out" 2>/dev/null ) &
+    done
+    wait 2>/dev/null || true
+    tid_uniq="$(sort -u "$TMP/tid-par.out" | grep -c '^DEV-[0-9]*$' || true)"
+    if [ "$tid_uniq" = "8" ] && [ "$(wc -l < "$TMP/tid-par.out" | tr -d ' ')" = "8" ]; then
+      ok "DEV-262 8 进程并发 task-id 取号无重号（8 个唯一号）"
+    else
+      bad "DEV-262 并发 task-id 取号重号或失败（unique=$tid_uniq）"
+    fi
+    ( cd "$TID_PROJ" && "$SKILLS_BIN" task-id --claim DEV-200 >/dev/null 2>&1 ) || true
+    tid_after_claim="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id --peek dev 2>/dev/null )"
+    if [ "$tid_after_claim" = "DEV-201" ]; then
+      ok "DEV-262 task-id --claim 登记已占用号（claim DEV-200 → peek DEV-201）"
+    else
+      bad "DEV-262 task-id --claim 未抬计数（得到 $tid_after_claim）"
+    fi
+    tid_bad="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id --claim 'DEV-abc' 2>&1 || true )"
+    if printf '%s' "$tid_bad" | grep -q '任务号格式非法' && ! printf '%s' "$tid_bad" | grep -q 'unbound'; then
+      ok "DEV-262 --claim 非法格式友好报错（全角括号不再 unbound variable）"
+    else
+      bad "DEV-262 --claim 非法格式报错异常（$tid_bad）"
+    fi
+    tid_c08="$( cd "$TID_PROJ" && "$SKILLS_BIN" task-id --claim DEV-08 2>&1 || true )"
+    if printf '%s' "$tid_c08" | grep -q 'DEV-008'; then
+      ok "DEV-262 --claim DEV-08 前导零归一为 DEV-008"
+    else
+      bad "DEV-262 --claim DEV-08 前导零异常（$tid_c08）"
+    fi
+    tid_gcd="$( cd "$TID_PROJ" && git rev-parse --git-common-dir 2>/dev/null || true )"
+    case "$tid_gcd" in /*) ;; *) tid_gcd="$TID_PROJ/$tid_gcd" ;; esac
+    tid_state_dir="$tid_gcd/awf-task-id"
+    mkdir -p "$tid_state_dir/lock"
+    touch -t 202601010000 "$tid_state_dir/lock"
+    : > "$TMP/tid-stale.out"
+    for i in 1 2 3 4 5 6 7 8; do
+      ( cd "$TID_PROJ" && "$SKILLS_BIN" task-id dev >> "$TMP/tid-stale.out" 2>/dev/null ) &
+    done
+    wait 2>/dev/null || true
+    tid_stale_uniq="$(sort -u "$TMP/tid-stale.out" | grep -c '^DEV-[0-9]*$' || true)"
+    if [ "$tid_stale_uniq" = "8" ] && [ "$(wc -l < "$TMP/tid-stale.out" | tr -d ' ')" = "8" ] && [ ! -d "$tid_state_dir/lock" ]; then
+      ok "DEV-262 stale 锁 + 8 并发取号无重号（原子接手，锁已清）"
+    else
+      bad "DEV-262 stale 锁并发取号失败（unique=$tid_stale_uniq lines=$(wc -l < "$TMP/tid-stale.out" | tr -d ' ')）"
+    fi
+    mkdir -p "$TID_PROJ/agent-workflow/tasks/dev/current"
+    printf '## [DEV-070] 撞号 A\n\n| 字段 | 内容 |\n|---|---|\n| 状态 | active |\n| Owner | probe |\n| 路由 | light |\n\n### 下一步\n- probe\n' > "$TID_PROJ/agent-workflow/tasks/dev/current/DEV-070.md"
+    cp "$TID_PROJ/agent-workflow/tasks/dev/current/DEV-070.md" "$TID_PROJ/agent-workflow/tasks/dev/current/DEV-071.md"
+    tid_check="$( cd "$TID_PROJ" && "$SKILLS_BIN" check 2>&1 || true )"
+    if printf '%s\n' "$tid_check" | grep -q '重复任务 ID：DEV-070' && printf '%s\n' "$tid_check" | grep -q 'awf task-id'; then
+      ok "DEV-262 awf check 检出重复任务 ID 并给改号指引"
+    else
+      bad "DEV-262 awf check 未检出重复任务 ID"
+    fi
+    tid_val="$( cd "$TID_PROJ" && "$SKILLS_BIN" validate 2>&1 || true )"
+    if printf '%s\n' "$tid_val" | grep -q '重复任务 ID：DEV-070'; then
+      ok "DEV-262 awf validate 检出重复任务 ID"
+    else
+      bad "DEV-262 awf validate 未检出重复任务 ID"
+    fi
+    rm -f "$TID_PROJ/agent-workflow/tasks/dev/current/DEV-070.md" "$TID_PROJ/agent-workflow/tasks/dev/current/DEV-071.md"
+    printf '## [DEV-073] 标题号\n\n### 下一步\n- probe\n' > "$TID_PROJ/agent-workflow/tasks/dev/current/DEV-072.md"
+    tid_mis="$( cd "$TID_PROJ" && "$SKILLS_BIN" check 2>&1 || true )"
+    if printf '%s\n' "$tid_mis" | grep -q '文件名与标题 ID 不一致：agent-workflow/tasks/dev/current/DEV-072.md'; then
+      ok "DEV-262 awf check 检出文件名/标题 ID 不一致"
+    else
+      bad "DEV-262 awf check 未检出文件名/标题 ID 不一致"
+    fi
+    tid_val_mis="$( cd "$TID_PROJ" && "$SKILLS_BIN" validate 2>&1 || true )"
+    tid_val_n="$(printf '%s\n' "$tid_val_mis" | grep -c '不一致' || true)"
+    if [ "$tid_val_n" = "1" ]; then
+      ok "DEV-262 awf validate 只报一次文件名/标题 ID 不一致"
+    else
+      bad "DEV-262 awf validate 文件名/标题 ID 不一致重复报（$tid_val_n 次）"
+    fi
+  else
+    bad "DEV-262 无法创建 task-id 测试用 git worktree（smoke 环境）"
+  fi
+else
+  ok "DEV-262 未检测到 git，跳过 task-id 行为测试"
+fi
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

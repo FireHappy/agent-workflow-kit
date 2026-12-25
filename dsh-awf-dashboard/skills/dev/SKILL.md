@@ -99,6 +99,7 @@ metrics: trigger_rate, adherence_rate, rework_rate, verification_rate, user_remi
 3. **Worker 会话 cwd 保持目标项目主目录**：不要把 worktree 注册成新项目 / 新工作区（`awf register` / DSH 工作区 / 工会都按主目录匹配，`[awf]` 会话池还按 cwd 复用）。任务包写 worktree 绝对路径，进入后在 worktree 内操作（`cd <worktree> && ...` 或 `git -C <worktree> ...`）。在链接 worktree 内跑 `awf bootstrap` / `awf register` 一律不写工会（已登记则保持主检出登记，未登记也不新建）并提示；要新增 / 刷新工会回主目录跑 `awf register`。
 4. 实现、验证、独立复核都在 worktree 内进行；提交只到任务分支，本地 commit，不 push。
 5. 验证 + 独立复核 PASS 后按 0.3 **自动合入**并清理 worktree 与临时分支（无需再等老板 / Manager 确认）。破坏性操作（reset/rebase/tag 移动）前先留保险分支 `backup/<task>-<date>`。
+6. **任务号只能由 `awf task-id <type>` 原子分配**：一任务一 worktree 后，各分支的账本互相看不见，**禁止**看自己分支「最大号 +1」手数取号（并行 worktree 合并必撞号）；开工先 `awf task-id dev`（或 docs/debug）取号再建 worktree + 账本，`--peek` 只看号、`--claim <ID>` 登记已有号。`awf check` / `awf validate` 检 current/done/todo 重复任务 ID，合并前必须无重号。
 
 ### 0.2 验证设备加锁（单机串行，强制）
 
@@ -141,7 +142,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 
 ## Step 1：认领
 
-1. 从 `../tasks/dev/todo/`（todo/README.md 检索）或用户指令确认任务，分配唯一 `DEV-xxx`（**用户点名才建新任务**，见「人类授权纪律」）
+1. 从 `../tasks/dev/todo/`（todo/README.md 检索）或用户指令确认任务，分配唯一 `DEV-xxx`（**用户点名才建新任务**，见「人类授权纪律」）；新号必须用 `awf task-id dev` 原子分配（跨 worktree 共享锁；禁手数分支账本最大号 +1）
 2. 认领：把 `todo/DEV-xxx.md` 移到 `current/DEV-xxx.md` 并把 `| 状态 |` 改为 `active`；文件至少包含：优先级、状态、Owner、协作模式、来源任务、修改范围、依赖、最近更新、目标、验收标准、下一步；目录索引 `README.md` 由 `awf status` 重生成，不要手改
 3. 需求不清晰时先澄清，不进入实现
 

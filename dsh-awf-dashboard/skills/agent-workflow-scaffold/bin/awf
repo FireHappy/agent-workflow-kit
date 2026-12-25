@@ -124,6 +124,7 @@ awf — agent workflow framework
       校验框架完整性、AGENTS.md 入口新鲜度、进行中任务的必填字段、
       status.md 新鲜度、done.md 归档块与生成副本漂移（kit 仓库）。
       状态枚举只允许 active/blocked/review/verify/handoff。
+      同时检测 current/done/todo 重复任务 ID（撞号）与文件名 / 标题 ID 不一致。
       --with-smoke：check 全过后追加运行 bash test/smoke.sh（有 test/smoke.sh
       时；无则跳过），把冒烟并入日常门禁。默认只在末尾提示「请跑 smoke」。
 
@@ -173,6 +174,15 @@ awf — agent workflow framework
       状态枚举 todo/active/blocked/review/verify/handoff/done、归档完成日期、
       三目录 README 索引与任务文件对齐。有问题逐条列清单并非零退出；索引
       类问题用 awf status 重生成（validate 不代劳）。
+
+  awf task-id [<type>] [--peek] [--list] [--claim <ID>] [--json]
+      跨 linked worktree 的原子唯一任务号分配器（dev/debug/docs →
+      DEV/DEBUG/DOCS）：计数器 + mkdir 锁放在 git common dir（所有 worktree
+      共享），加锁后扫描所有 worktree / 分支 / 主账本已有号再发号；按类型
+      单调递增、永不复用、并发不重号。输出可直接写任务文件的编号。
+      禁止手数分支内文件的最大号 +1（多 worktree 并行会撞号）。
+      --peek 只看号不占用；--list 列出已知号；--claim <ID> 登记已占用号。
+      awf check / awf validate 会检 current/done/todo 重复任务 ID（撞号）。
 
   awf register
       把当前项目登记到工会（全局项目索引：~/.agents/projects.tsv 与 AGENTS.md）。
@@ -509,6 +519,251 @@ task_title() {
 task_id() {
   local f="$1"
   awk 'index($0, "## [") == 1 { line = substr($0, 5); c = index(line, "] "); if (c > 0) { print substr(line, 1, c - 1); exit } }' "$f"
+}
+
+# ---------------------------------------------------------------- task-id 分配（DEV-262）
+#
+# 一任务一 worktree 后，各 worktree 各看各的分支账本：「最大号 + 1」必然撞号
+# （DEV-257 曾被 ebb7 与 7b6d 同时占用）。这里用所有 linked worktree 共享的
+# git common dir 放「类型计数 + mkdir 锁」：加锁后先扫描所有 worktree / 分支 /
+# 主账本已有号，再发号并写计数；按类型单调递增、永不复用、并发不重号。
+# 禁止再从分支文件里手数最大号。
+
+task_id_usage() {
+  cat <<'EOF'
+用法：awf task-id [<type>] [--peek] [--list] [--claim <ID>] [--json]
+
+跨 linked worktree 的原子唯一任务号分配器：
+  - 计数器 + mkdir 锁放在 git common dir 的 awf-task-id/ 下（所有 worktree
+    共享）；加锁后扫描所有 worktree、全部分支树与主账本已有号，再发号，
+    并发调用不会返回相同编号，按类型单调递增、永不复用。
+  - <type>：dev（默认）/ debug / docs（也接受 DEV / DEBUG / DOCS），
+    对应前缀 DEV / DEBUG / DOCS，输出可直接写任务文件的编号（如 DEV-262）。
+  --peek          只看下一个可用号，不占用
+  --list          列出当前已知 / 已分配的号（去重排序）
+  --claim <ID>    登记一个外部已占用的号，保证后续不会重复发出
+  --json          JSON 输出（仅分配 / peek）
+
+写任务：ID="$(awf task-id dev)"，再用 agent-workflow/tasks/dev/current/$ID.md。
+禁止手数分支内文件的最大号 +1（worktree 并行会撞号）。
+EOF
+}
+
+# git common dir（所有 linked worktree 共享；主检出通常就是 .git）
+git_common_dir() {
+  local root="$1" c
+  c="$(git -C "$root" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$c" ] || return 1
+  case "$c" in
+    /*) ;;
+    *) c="$root/$c" ;;
+  esac
+  ( cd "$c" 2>/dev/null && pwd -P ) || return 1
+}
+
+# 扫描所有已知任务号：当前 worktree 账本 + 其它 linked worktree 账本 +
+# 所有本地分支已提交账本。未提交的新任务号（其它 worktree 里）也要能看见。
+task_id_scan() {
+  local root="$1" f id wpath b
+  # 1) 当前 worktree 账本（文件名 + 标题 ID 都算）
+  for f in "$root"/agent-workflow/tasks/*/*/*.md; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in README.md) continue ;; esac
+    basename "$f" .md
+    id="$(task_id "$f" 2>/dev/null || true)"
+    if [ -n "$id" ]; then printf '%s\n' "$id"; fi
+  done
+  # 2) 其它 linked worktree 的账本（含未提交的新建任务文件）
+  git -C "$root" worktree list --porcelain 2>/dev/null | while IFS= read -r wpath; do
+    case "$wpath" in
+      "worktree "*) wpath="${wpath#worktree }" ;;
+      *) continue ;;
+    esac
+    [ -d "$wpath" ] || continue
+    for f in "$wpath"/agent-workflow/tasks/*/*/*.md; do
+      [ -f "$f" ] || continue
+      case "$(basename "$f")" in README.md) continue ;; esac
+      basename "$f" .md
+    done
+  done
+  # 3) 所有本地分支上已提交的账本（当前没检出的分支也覆盖）
+  git -C "$root" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null | while IFS= read -r b; do
+    git -C "$root" ls-tree -r --name-only "$b" -- agent-workflow/tasks 2>/dev/null \
+      | sed -n 's#^.*/\([A-Z][A-Z]*-[0-9][0-9]*\)\.md$#\1#p'
+  done
+}
+
+# 某个类型前缀的已知最大号（没有则 0）
+task_id_known_max() {
+  local root="$1" prefix="$2"
+  task_id_scan "$root" | awk -v p="$prefix" -F- '
+    $0 ~ "^" p "-[0-9]+$" { n = $2 + 0; if (n > m) m = n }
+    END { print m + 0 }
+  '
+}
+
+# mkdir 原子锁：拿到锁后发号；崩溃遗留锁 >2 分钟经 guard 目录原子接手回收。
+# guard 目录把「判陈旧 + 挪走」串行化：只有一个等待者能 mv 旧锁，避免别人刚建的
+# 新锁被另一个等待者 rmdir（复核 F1 竞态）；每秒抽查一次（F6）。
+task_id_lock() {
+  local state="$1" lock="$1/lock" guard="$1/lock.guard" i=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 600 ]; then
+      die "task-id 锁等待超时：${lock}（若确认无并发调用，可 rmdir 该目录后重试）"
+    fi
+    if [ $((i % 20)) -eq 0 ] \
+       && [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] \
+       && mkdir "$guard" 2>/dev/null; then
+      if [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] \
+         && mv "$lock" "$lock.stale.$$" 2>/dev/null; then
+        rm -rf "$lock.stale.$$"
+        rmdir "$guard" 2>/dev/null || true
+        i=0
+        continue
+      fi
+      rmdir "$guard" 2>/dev/null || true
+    fi
+    if [ $((i % 20)) -eq 0 ] && [ -d "$guard" ] \
+       && [ -n "$(find "$guard" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+      rmdir "$guard" 2>/dev/null || true
+    fi
+    sleep 0.05
+  done
+  TASK_ID_LOCK="$lock"
+  trap 'rmdir "$TASK_ID_LOCK" 2>/dev/null || true' EXIT INT TERM
+}
+
+cmd_task_id() {
+  local type="" peek=0 list=0 claim="" json=0 root state prefix num cur known next id pj
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --peek) peek=1; shift ;;
+      --list) list=1; shift ;;
+      --json) json=1; shift ;;
+      --claim) [ $# -ge 2 ] || die "--claim 缺少数值"; claim="$2"; shift 2 ;;
+      --claim=*) claim="${1#*=}"; shift ;;
+      -h|--help) task_id_usage; return 0 ;;
+      -*) die "未知参数：$1（awf task-id --help 看用法）" ;;
+      *) [ -z "$type" ] || die "只能指定一个类型：$type $1"; type="$1"; shift ;;
+    esac
+  done
+
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  state="$(git_common_dir "$root")" || die "awf task-id 需要 git 仓库：找不到 git common dir（计数器/锁放在 git common dir 才能跨 linked worktree 共享）"
+  state="$state/awf-task-id"
+  mkdir -p "$state"
+
+  if [ "$list" -eq 1 ]; then
+    { task_id_scan "$root"; if [ -f "$state/issued.log" ]; then cut -f2 "$state/issued.log"; fi; } \
+      | grep -E '^[A-Z]+-[0-9]+$' | LC_ALL=C sort -u
+    return 0
+  fi
+
+  if [ -n "$claim" ]; then
+    printf '%s' "$claim" | grep -Eq '^[A-Z]+-[0-9]+$' || die "任务号格式非法：${claim}（应如 DEV-262）"
+    prefix="${claim%%-*}"
+    num="${claim##*-}"
+    num=$((10#$num))
+    claim="$(printf '%s-%03d' "$prefix" "$num")"
+    task_id_lock "$state"
+    cur=0
+    if [ -f "$state/last-$prefix" ]; then cur="$(cat "$state/last-$prefix" 2>/dev/null || true)"; fi
+    if [ -z "$cur" ]; then cur=0; fi
+    if [ "$num" -gt "$cur" ]; then printf '%s\n' "$num" > "$state/last-$prefix"; fi
+    printf '%s\t%s\t%s\t%s\n' "$(now)" "$claim" "$root" "$$" >> "$state/issued.log"
+    rmdir "$TASK_ID_LOCK" 2>/dev/null || true
+    trap - EXIT INT TERM
+    say "已登记已占用号：$claim"
+    return 0
+  fi
+
+  if [ -z "$type" ]; then type=dev; fi
+  case "$(printf '%s' "$type" | tr 'A-Z' 'a-z')" in
+    dev) prefix=DEV ;;
+    debug) prefix=DEBUG ;;
+    docs) prefix=DOCS ;;
+    *)
+      prefix="$(printf '%s' "$type" | tr 'a-z' 'A-Z')"
+      printf '%s' "$prefix" | grep -Eq '^[A-Z]+$' || die "未知任务类型：${type}（用 dev / debug / docs）" ;;
+  esac
+
+  task_id_lock "$state"
+  cur=0
+  if [ -f "$state/last-$prefix" ]; then cur="$(cat "$state/last-$prefix" 2>/dev/null || true)"; fi
+  if [ -z "$cur" ]; then cur=0; fi
+  known="$(task_id_known_max "$root" "$prefix")"
+  if [ "$known" -gt "$cur" ]; then cur="$known"; fi
+  next=$((cur + 1))
+  id="$(printf '%s-%03d' "$prefix" "$next")"
+  if [ "$peek" -eq 0 ]; then
+    printf '%s\n' "$next" > "$state/last-$prefix"
+    printf '%s\t%s\t%s\t%s\n' "$(now)" "$id" "$root" "$$" >> "$state/issued.log"
+  fi
+  rmdir "$TASK_ID_LOCK" 2>/dev/null || true
+  trap - EXIT INT TERM
+
+  if [ "$json" -eq 1 ]; then
+    pj=false
+    if [ "$peek" -eq 1 ]; then pj=true; fi
+    printf '{"id":"%s","type":"%s","number":%s,"peek":%s}\n' "$id" "$prefix" "$next" "$pj"
+  else
+    printf '%s\n' "$id"
+  fi
+}
+
+# 重号门禁（DEV-262）：所有任务文件（todo/current/done）里同一任务 ID 出现
+# 多次，或文件名与 `## [ID]` 标题不一致 → 逐条 FAIL + 改号修复指引。
+task_id_duplicates() {
+  local dups_only=0 tmp t b f id base out line p1 p2 p3 p4 rest
+  if [ "${1:-}" = "dups-only" ]; then dups_only=1; fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/awf-task-id.XXXXXX")" || die "task_id_duplicates: 无法创建临时文件"
+  : > "$tmp"
+  for t in dev debug docs; do
+    for b in todo current done; do
+      for f in agent-workflow/tasks/$t/$b/[A-Z]*.md; do
+        [ -f "$f" ] || continue
+        id="$(task_id "$f" 2>/dev/null || true)"
+        base="$(basename "$f" .md)"
+        printf '%s\t%s\t%s\n' "$id" "$base" "$f" >> "$tmp"
+      done
+    done
+  done
+  out="$(awfk -F'\t' '
+    {
+      id = $1; base = $2; path = $3
+      if (id == "") next
+      if (id != base) print "MISMATCH " base " " id " " path
+      if (!(id in first)) { first[id] = path; n[id] = 1 }
+      else { n[id]++; all[id] = all[id] (all[id] == "" ? "" : ", ") path }
+    }
+    END {
+      for (k in n) if (n[k] > 1) print "DUP " k " " n[k] " " first[k] ", " all[k]
+    }
+  ' "$tmp" | LC_ALL=C sort)"
+  rm -f "$tmp"
+  [ -n "$out" ] || return 0
+  while IFS= read -r line; do
+    if [ "$dups_only" -eq 1 ]; then
+      case "$line" in MISMATCH\ *) continue ;; esac
+    fi
+    case "$line" in
+      DUP\ *)
+        set -- $line
+        p1="$1"; p2="$2"; p3="$3"; rest="${line#DUP $2 $3 }"
+        printf 'FAIL  重复任务 ID：%s 同时出现在 %s 个任务文件：%s\n' "$p2" "$p3" "$rest"
+        printf '      → 修复：只保留一个任务的 %s，其余用 `awf task-id <type>` 取新号后 git mv 改名、改标题 `## [新号]` 与正文引用，再 awf status 重生成索引并重跑 check\n' "$p2"
+        ;;
+      MISMATCH\ *)
+        set -- $line
+        p1="$1"; p2="$2"; p3="$3"; p4="$4"
+        printf 'FAIL  任务文件名与标题 ID 不一致：%s（文件名 %s / 标题 %s）\n' "$p4" "$p2" "$p3"
+        printf '      → 修复：文件名与 `## [ID]` 改成同一个编号（改号用 `awf task-id <type>` 取新号）\n'
+        ;;
+    esac
+  done <<EOF
+$out
+EOF
 }
 
 # 迁移旧账本（含块大文件 / todo 表行）→ 三目录；幂等。由 awf status 在重生成 README 前调用。
@@ -1157,7 +1412,7 @@ check_route_records() {
       case "$declared" in
         direct|light|full) ;;
         *)
-          say "FAIL  $t [$id] 路由字段非法：$declared（应为 direct/light/full）"
+          say "FAIL  $t [$id] 路由字段非法：${declared}（应为 direct/light/full）"
           rc=$((rc + 1))
           continue
           ;;
@@ -1569,6 +1824,13 @@ agent-workflow/tasks/docs/done/README.md
     fi
     printf '%s\n' "$out" | grep -v '^$' || true
   done
+
+  # DEV-262：重复任务 ID（撞号）门禁 + 文件名/标题 ID 一致性
+  out="$(task_id_duplicates || true)"
+  if printf '%s' "$out" | grep -q 'FAIL'; then
+    fails=$((fails + $(printf '%s\n' "$out" | grep -c '^FAIL' || true)))
+  fi
+  printf '%s\n' "$out" | grep -v '^$' || true
 
   # DEV-246：统一任务入口与技能生命周期元数据
   out="$(check_route_records || true)"
@@ -3081,6 +3343,13 @@ cmd_validate() {
     done
   done
 
+  # DEV-262：重复任务 ID（撞号）门禁（标题/文件名不一致由 validate_task_file 报，去重）
+  out="$(task_id_duplicates dups-only || true)"
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    VAL_FAILS=$((VAL_FAILS + $(printf '%s\n' "$out" | grep -c '^FAIL' || true)))
+  fi
+
   if [ "$VAL_FAILS" -eq 0 ]; then
     say "全部检查通过（只读体检：未修改任何文件）"
     return 0
@@ -3107,6 +3376,7 @@ main() {
     verify)    cmd_verify "$@" ;;
     inbox)     cmd_inbox "$@" ;;
     validate)  cmd_validate "$@" ;;
+    task-id)   cmd_task_id "$@" ;;
     register)  cmd_register ;;
     sync-projects) cmd_sync_projects "$@" ;;
     projects)  cmd_projects ;;
@@ -3116,7 +3386,7 @@ main() {
     upgrade)     cmd_upgrade "$@" ;;
     install-hooks) cmd_install_hooks "$@" ;;
     ""|-h|--help|help) usage ;;
-    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
+    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / task-id / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
   esac
 }
 

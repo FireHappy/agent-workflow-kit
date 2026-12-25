@@ -148,6 +148,7 @@
 5. 任务完成时由 `awf status` 刷新 `tasks/status.md`
 6. 归档前必须通过 `./check_workflow.sh`
 7. 进入 `review` 前必须 `awf verify <ID>` 至少一次 PASS（Script 节点门禁）
+8. 任务号跨 worktree 原子分配：新任务号一律 `awf task-id <type>`（锁与计数在 git common dir，扫描所有 worktree / 分支 / 主账本已有号，按类型单调递增、永不复用）；**禁止手数自己分支账本「最大号 +1」**。`awf check` / `awf validate` 会检 current/done/todo 重复任务 ID（撞号）并报错与给改号指引
 
 ---
 

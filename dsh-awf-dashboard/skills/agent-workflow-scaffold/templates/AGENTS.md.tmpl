@@ -60,6 +60,7 @@
 ## 工作树（一任务一 worktree，写任务默认）
 
 - 涉及仓库写入的任务默认在独立 worktree + 任务分支里做：基线用最新主分支（kit 是 `dev`，多数项目 `main`），分支 `feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>` 或项目约定目录；纯查询 / 只读任务不建 worktree
+- 任务号用 `awf task-id <type>` 跨 worktree 原子分配（共享锁 + 扫描全部 worktree / 分支 / 主账本；禁止手数分支账本最大号 +1）；合并前 `awf check` 必须无重号
 - 实现、验证（check / smoke / test）和独立复核都在 worktree 内完成；只本地 commit 到任务分支，不 push
 - Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区；任务包写 worktree 路径，在 worktree 内操作
 - 验证 + 独立复核 PASS 后自动合入（无需老板 / Manager 再次确认）：同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支

@@ -43,8 +43,9 @@
 
 - **命名**：任务分支 `feat/<任务ID>-<slug>`（缺陷修复可 `fix/<任务ID>-<slug>`）；worktree 路径 `<repo>.worktrees/<任务ID>` 或项目约定目录，放在主仓库外，主树 `git status` 保持干净。
 - **基线**：目标项目最新主分支（kit 是 `dev`，多数项目是 `main`，不要硬编码）；不动主工作树当前分支，不 reset 别人的改动。
+- **任务号（跨 worktree 原子唯一）**：一任务一 worktree 后禁止手数自己分支账本的「最大号 +1」（并行 worktree 互相看不见，合并必撞号）。开工先 `awf task-id <type>` 原子取号（锁与计数放 git common dir，扫描所有 worktree / 本地分支 / 主账本已有号，按类型单调递增、永不复用）；`awf task-id --peek <type>` 只看号，`--claim <ID>` 登记已有号。`awf check` / `awf validate` 检 current/done/todo 重复任务 ID（撞号）并报错，合并前必须通过。
 - **会话 cwd**：Worker 会话 cwd 保持目标项目主目录，**不要把 worktree 注册成新项目 / 新工作区**（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 路径，Worker 在 worktree 内操作（`cd <worktree> && ...` 或 `git -C <worktree> ...`）。`awf bootstrap` / `awf register` 在链接 worktree 内一律不写工会（已登记则保持主检出路径，未登记也不新建）并提示。
-- **验收 → 自动合入**：**验证 + 独立复核 PASS 后自动合入，无需老板 / Manager 再次确认**：在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支。合入前确认没有别的会话正在并行改主分支指针；全程只本地操作，不 push。
+- **验收 → 自动合入**：**验证 + 独立复核 PASS 后自动合入，无需老板 / Manager 再次确认**：在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支（合入前 `awf check` 无重号 FAIL）→ 主分支复跑校验 → 清理 worktree 与临时分支。合入前确认没有别的会话正在并行改主分支指针；全程只本地操作，不 push。
 - 任务块 `分支/工作区` 字段写分支名与 worktree 路径；实现、验证、复核记录落同一任务账本。
 
 ## 路由与技能使用记录

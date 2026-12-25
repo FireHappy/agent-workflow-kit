@@ -176,7 +176,7 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 
 派发方（Manager）在任务包写清 worktree 路径与分支要求，**不替 Worker 在主检出切分支**，也不动主工作树里别人的未提交改动：
 
-1. **目标项目任务 ID**：Worker 先在目标项目自己的账本 `agent-workflow/tasks/<type>/` 创建/认领本项目任务（用该项目的 `DEV-xxx`，不是 Manager 的票号），并在回报里给出这个 ID。
+1. **目标项目任务 ID**：Worker 先在目标项目自己的账本 `agent-workflow/tasks/<type>/` 创建/认领本项目任务（用该项目的 `DEV-xxx`，不是 Manager 的票号），并在回报里给出这个 ID。**Manager 派发只给 Manager 跟踪票据号（如 agent-manager DEV-012），不替目标项目指定任务号**；Worker 用目标项目的 `awf task-id <type>` 原子取号（多 worktree 并行禁手数分支账本最大号 +1）。
 2. **worktree + 任务分支**：基线用目标项目最新主分支（kit 是 `dev`，多数项目 `main`，不要硬编码）；分支 `feat/<任务ID>-<slug>`（缺陷可 `fix/<任务ID>-<slug>`），路径 `<repo>.worktrees/<任务ID>` 或项目约定目录。Worker 自己执行例如 `git -C <repo> worktree add ../<repo>.worktrees/<任务ID> -b feat/<任务ID>-<slug> <主分支>`；分支已存在不加 `-b`。
 3. **会话 cwd 不变**：Worker 会话 cwd 保持目标项目主目录，**不要把 worktree 注册成新项目 / 新工作区**（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 绝对路径，Worker 在 worktree 内操作（`cd <worktree> && ...` / `git -C <worktree> ...`）。
 4. **在 worktree 内完成**：实现、check / smoke / test、独立复核都在 worktree 内做；只本地 commit 到任务分支，不 push。
@@ -187,7 +187,7 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 
 ```
 【目标项目】<路径>
-【目标项目任务 ID】<目标项目自身账本 DEV-xxx / DEBUG-xxx 等；Worker 创建或认领后填写>
+【目标项目任务 ID】<目标项目自身账本 DEV-xxx / DEBUG-xxx 等；Worker 用目标项目 awf task-id <type> 取号后填写；Manager 不指定>
 【worktree / 分支】<worktree 路径> + feat/<任务ID>-<slug>（基线：最新 <主分支>）
 【任务】<一句话目标 + 背景/票据>
 【修改范围】<只列文件/目录，写明禁止触碰的共享写点>

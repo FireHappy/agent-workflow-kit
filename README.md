@@ -48,6 +48,9 @@ install 后 DSH 会从 `~/.agents/skills/` 发现所有顶层技能：`agent-wor
 ./agent-workflow/check_workflow.sh
 ~/.agents/skills/agent-workflow-scaffold/bin/awf status
 
+# 跨 worktree 原子任务号分配（禁手数分支账本最大号 +1）
+~/.agents/skills/agent-workflow-scaffold/bin/awf task-id dev
+
 # 可执行校验（Script 节点，DEV-239）：落 Verification 记录，review 前必须有 PASS
 ~/.agents/skills/agent-workflow-scaffold/bin/awf verify [<ID>]
 # 审批收件箱：review / verify / handoff / blocked 一处可见
