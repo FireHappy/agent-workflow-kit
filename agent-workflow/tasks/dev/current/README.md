@@ -4,4 +4,3 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
-| DEV-266 | P1 | review | lead | awf-peer 等待超时语义修复（agent-manager DEV-016） |
