@@ -3,3 +3,4 @@
 2026-12-18 10:50 | skill=skill-evolution | event=complete | task_id=DEV-247 | note=提案台账落地并验证
 2026-12-21 18:23 | skill=dev | event=complete | task_id=DEV-249 | note=OpenCode Desktop 工作流看板插件 opencode-awf-dashboard 实现、复核并归档
 2026-12-25 19:52 | skill=docs | event=complete | task_id=DEV-250 | note=DEV-250 工会命名规范落地：独立复核 PASS，check_workflow + smoke 通过，已归档
+2026-12-25 20:17 | skill=release | event=complete | task_id=DEV-251 | note=骨架 1.6.1 bump：版本号+CHANGELOG 已落，独立复核 PASS，check_workflow + smoke 206 通过

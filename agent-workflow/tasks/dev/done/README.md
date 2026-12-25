@@ -148,5 +148,6 @@
 | DEV-247 | P1 | 技能复盘提案台账与 dev/docs/release 收尾技能事件 | 2026-12-18 |
 | DEV-248 | P1 | 多仓 Release tag 一致性检查脚本与 release 技能接入 | 2026-12-18 |
 | DEV-249 | P1 | OpenCode 版工作流看板插件（Desktop GUI 面板） | 2026-12-21 |
+| DEV-251 | P1 | 骨架 1.6.1 版本号收口（agent-manager DEV-003 派发） | 2026-12-25 |
 | PURGE-20261108 | P1 | DSH 会话文件清理工具（外部移除，可恢复优先） | 2026-11-08 |
 | SESSION-20261108 | P1 | 给 awf-dispatch 增加「任务完成后物理删除会话」支持（含宿主能力排查 + --session 锁定） | 2026-11-08 |

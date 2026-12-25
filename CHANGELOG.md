@@ -1,3 +1,18 @@
+## [1.6.1] - 2026-12-25
+
+### Changed
+- **工作流注册表定名「工会」（DEV-250）**：`~/.agents/projects.tsv` + `~/.agents/AGENTS.md` 的全局项目索引正式定名「工会」；AGENTS 模板、`awf` 提示与看板区块标题同步统一，`awf register` / `awf projects` / `awf find` 的所指不变。
+- **统一派发技能为 `agent-dispatch`**：删除旧的 `cross-project-dispatch` / `awf-dispatch` 路径，派发统一走 `agent-dispatch`（`awf-peer` 已有会话 + `claude-run` / `codex-run` 一次性 CLI）；AGENTS 模板、`install.sh`、`awf` / 看板与冒烟同步。存量项目的 `AGENTS.md` 仍指向旧路径，需 `awf upgrade` 更新。
+- **路由与技能生命周期治理**：新增 `awf route`（首次副作用前记录 direct / light / full 路由）与 `awf skill-event`（技能触发 / 完成 / 摩擦 / 失败记录），补充 `workflow-contract.md`，AGENTS 模板与流程技能接入。
+- **本机保留的工作流照常启用**：AGENTS 模板与 README 明确 `agent-workflow/`、`AGENTS.md`、`CLAUDE.md` 加入 `.gitignore` 只是不入 git，任务账本、状态机、校验与跨项目派发照常执行。
+
+### Added
+- **`awf-peer` 轻量跨客户端会话派发**：OpenCode / DSH / Codex 已有会话的 `list` / `send --worker` / `wait` / `read` / `status`；`--worker` 按客户端优先级自动选会话（当前客户端优先，Codex 最低）；修复 DSH `wait` 使用启动时缓存 `asOfSeq` 导致读不到本轮回复（改为按 `throughSeq` 分页）。
+- **一次性派发 CLI `claude-run` / `codex-run`**：Claude Code / Codex CLI 独立会话派发（默认只读，`--write` 才允许写仓库）。
+
+### Fixed
+- **`awf verify` 摘要 UTF-8 截断与编码容错**：中文摘要按字符边界截断，`iconv` 不可用时退回完整行；收紧变量边界，`test/smoke.sh` 编码检测改用 python3。
+
 ## [1.9.16] - 2026-12-22
 
 ### Fixed
