@@ -314,7 +314,8 @@ sys.exit(2)
         cwd TEXT,
         archived INTEGER NOT NULL DEFAULT 0,
         rollout_path TEXT,
-        updated_at INTEGER NOT NULL DEFAULT 0
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        thread_source TEXT
       );
     `)
     db.prepare('INSERT INTO projects (id, name, metadata, position, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
@@ -1842,10 +1843,10 @@ test('awf-peer: Codex 池：threads 表分类、token_count 上下文、--pool �
       writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
       return path
     }
-    const insertThread = (sid, name, path, archived, updatedAt, cwd = fixture.project) => {
+    const insertThread = (sid, name, path, archived, updatedAt, cwd = fixture.project, source = 'user') => {
       const db = new DatabaseSync(fixture.codexStateDb)
-      db.prepare('INSERT INTO threads (id, name, cwd, archived, rollout_path, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(sid, name, cwd, archived, path, updatedAt)
+      db.prepare('INSERT INTO threads (id, name, cwd, archived, rollout_path, updated_at, thread_source) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(sid, name, cwd, archived, path, updatedAt, source)
       db.close()
     }
     const idleId = id(1)
@@ -1875,6 +1876,13 @@ test('awf-peer: Codex 池：threads 表分类、token_count 上下文、--pool �
     insertThread(otherId, '[awf] [im] [别的项目]', otherPath, 0, 1700000005, other)
     const plainPath = addThread(plainId, 'pet-worker codex', { updatedAt: 1700000006 })
     insertThread(plainId, 'pet-worker codex', plainPath, 0, 1700000006)
+    // 子代理线程（thread_source=subagent）即使以 [awf] 开头也不得进入池（验收 1 要求跳过子会话）。
+    const subagentId = id(7)
+    const subagentPath = addThread(subagentId, '[awf] [im] [子代理]', { updatedAt: 1700000007 })
+    insertThread(subagentId, '[awf] [im] [子代理]', subagentPath, 0, 1700000007, fixture.project, 'subagent')
+    const guardianId = id(8)
+    const guardianPath = addThread(guardianId, '[awf] [im] [guardian]', { updatedAt: 1700000008 })
+    insertThread(guardianId, '[awf] [im] [guardian]', guardianPath, 0, 1700000008, fixture.project, 'guardian_review')
 
     const env = { ...fixture.env, CODEX_THREAD_ID: selfId }
     const pool = await runPeer(['pool', '--client', 'codex', '--project', fixture.project, '--json'], env, fixture.project)
@@ -1909,6 +1917,61 @@ test('awf-peer: Codex 池：threads 表分类、token_count 上下文、--pool �
     const busyDb = new DatabaseSync(fixture.codexStateDb, { readOnly: true })
     assert.equal(busyDb.prepare('SELECT name FROM threads WHERE id = ?').get(busyId).name, '[awf] [uxrsample] [忙]')
     busyDb.close()
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: OpenCode 池满 5 全忙等待不新建；idle 上下文过线时归档并新建替换', async () => {
+  const fixture = await makeFixture()
+  try {
+    const pdir = realpathSync(fixture.project)
+    const st0 = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    const ids = Array.from({ length: 5 }, (_, i) => 'ses_oc_full_' + i)
+    st0.sessions = ids.map((sid, i) => ({
+      id: sid, title: `[awf] [im] [满池 ${i}]`, directory: pdir,
+      time: { created: 100, updated: 9000 - i },
+    }))
+    st0.active = Object.fromEntries(ids.map((sid) => [sid, { type: 'running' }]))
+    st0.context_usage = {}
+    writeFileSync(fixture.ocState, JSON.stringify(st0))
+
+    const env = { ...fixture.env, OPENCODE_SESSION_ID: 'ses_oc_self' }
+    const refused = await runPeer(
+      ['send', '--pool', '满池任务', '--project', fixture.project, '--client', 'opencode',
+        '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '0'],
+      env, fixture.project,
+    )
+    assert.equal(refused.code, 1)
+    const body = JSON.parse(refused.stdout)
+    assert.equal(body.reason, 'no-idle')
+    assert.equal(body.pool.pool_total, 5)
+    assert.equal(body.pool.running.length, 5)
+    const afterBusy = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    assert.equal(afterBusy.sessions.length, 5)
+    assert.equal(afterBusy.sync_sessions, undefined)
+
+    // 全部 idle 但上下文都过回收线（>80%）→ 归档全部过线 idle，再新建一个替换
+    const st1 = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    st1.active = {}
+    st1.context_usage = Object.fromEntries(ids.map((sid) => [sid, { estimatedTotal: 95000, limit: 100000 }]))
+    writeFileSync(fixture.ocState, JSON.stringify(st1))
+    const replaced = await runPeer(
+      ['send', '--pool', '过线任务', '--project', fixture.project, '--client', 'opencode',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(replaced.code, 0, replaced.stderr)
+    const body2 = JSON.parse(replaced.stdout)
+    assert.equal(body2.pool.created, true)
+    assert.match(body2.session_id, /^ses_sync_/)
+    assert.equal(body2.pool.archived.length, 5)
+    const after = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    const live = after.sessions.filter((s) => !(s.time || {}).archived)
+    assert.equal(live.length, 1)
+    assert.equal(live[0].id, body2.session_id)
+    assert.equal(live[0].title, '[awf] [tester] [过线任务]')
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

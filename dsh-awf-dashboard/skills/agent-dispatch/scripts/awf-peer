@@ -633,7 +633,13 @@ def opencode_list(project: str, limit: int) -> list:
             "directory": directory,
         })
     sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
-    return sessions[:limit]
+    sessions = sessions[:limit]
+    settings = context_settings()
+    for item in sessions:
+        pressure = opencode_context_pressure(project, item["session_id"])
+        if pressure is not None:
+            item["context"] = context_state(pressure, settings)
+    return sessions
 
 
 def opencode_send(task: dict, message: str) -> None:
@@ -701,16 +707,38 @@ def opencode_finalize(task: dict) -> None:
 
 
 def opencode_session_rows(project: str) -> list:
-    """OpenCode 顶层会话（含已归档；行内 time.archived 判定归档，parentID 子会话忽略）。"""
-    query = "/api/session?directory=%s&limit=200" % urllib.parse.quote(project, safe="")
-    raw = run_json_command([opencode_bin(), "api", "get", query], project, timeout=20)
-    rows = raw.get("data") if isinstance(raw, dict) else raw
-    if not isinstance(rows, list):
-        return []
-    return [
-        row for row in rows
-        if isinstance(row, dict) and row.get("id") and not row.get("parentID")
-    ]
+    """OpenCode 顶层会话（含已归档；行内 time.archived 判定归档，parentID 子会话忽略）。
+
+    不按 directory 传给服务端过滤：OpenCode 是精确字符串匹配，而项目路径可能经 symlink
+    （如 /tmp → /private/tmp）创建，传 realpath 会查不到；改为拉全量后按 realpath 归一到项目。
+    用 cursor 翻页（每页 200），避免项目会话超过一页时漏池条目。
+    """
+    rows = []
+    seen = set()
+    cursor = ""
+    for _ in range(50):
+        query = "/api/session?limit=200"
+        if cursor:
+            query += "&cursor=%s" % urllib.parse.quote(cursor, safe="")
+        raw = run_json_command([opencode_bin(), "api", "get", query], project, timeout=20)
+        page = raw.get("data") if isinstance(raw, dict) else raw
+        if not isinstance(page, list):
+            break
+        fresh = 0
+        for row in page:
+            if not isinstance(row, dict) or not row.get("id") or row.get("parentID"):
+                continue
+            session_id = str(row["id"])
+            if session_id in seen:
+                continue
+            seen.add(session_id)
+            rows.append(row)
+            fresh += 1
+        next_cursor = raw.get("cursor") if isinstance(raw, dict) else None
+        if not next_cursor or next_cursor == cursor or not fresh:
+            break
+        cursor = str(next_cursor)
+    return rows
 
 
 def opencode_row_directory(row: dict) -> str:
@@ -1674,6 +1702,9 @@ def opencode_pool_snapshot(project: str, message: str = "") -> dict:
     return snapshot
 
 
+CODEX_SUBAGENT_SOURCES = ("subagent", "guardian_review")
+
+
 def codex_pool_snapshot(project: str, message: str = "") -> dict:
     """Codex 项目级 [awf] 会话池快照：threads.name 是否 [awf] 开头、threads.archived 是否归档。"""
     settings = context_settings()
@@ -1687,6 +1718,8 @@ def codex_pool_snapshot(project: str, message: str = "") -> dict:
             claims_changed = True
     pool_rows = []
     for row in thread_rows.values():
+        if str(row.get("thread_source") or "") in CODEX_SUBAGENT_SOURCES:
+            continue
         if not path_in_project(str(row.get("cwd") or ""), project):
             continue
         if not is_awf_title(str(row.get("name") or "")):
@@ -1875,7 +1908,7 @@ def print_pool(snapshot: dict) -> None:
         ("running", "running（忽略，不占用）"),
         ("claimed", "claimed（已被 awf-peer 占用）"),
         ("ungrouped", "ungrouped（未归入项目工作区，不可复用）"),
-        ("archived", "archived（DSH 已归档，不参与复用）"),
+        ("archived", "archived（已归档，不参与复用）"),
         ("skipped_self", "skipped_self（当前会话自身）"),
     )
     for bucket, label in labels:
@@ -2025,11 +2058,16 @@ def dsh_send(task: dict, message: str) -> None:
 
 CONTEXT_OVERFLOW_MARKERS = (
     "context_window_exceeded",
+    "model_context_window_exceeded",
     "context length exceeded",
     "context_length_exceeded",
     "exceeds the context limit",
     "maximum context length",
     "context window exceeded",
+    "context window exceeds limit",
+    "prompt is too long",
+    "exceeded this model context window limit",
+    "too many tokens",
 )
 
 
@@ -2158,9 +2196,15 @@ def codex_thread_rows() -> dict:
         return {}
     try:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, name, cwd, archived, rollout_path, updated_at FROM threads"
-        ).fetchall()
+        try:
+            rows = conn.execute(
+                "SELECT id, name, cwd, archived, rollout_path, updated_at, thread_source FROM threads"
+            ).fetchall()
+        except Exception:
+            # 老版本 state DB 没有 thread_source 列：退回旧查询，不阻断池功能。
+            rows = conn.execute(
+                "SELECT id, name, cwd, archived, rollout_path, updated_at FROM threads"
+            ).fetchall()
     except Exception:
         return {}
     finally:
