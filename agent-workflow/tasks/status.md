@@ -27,9 +27,9 @@
 | dev | DEV-258 | P1 | 跨客户端 [awf] 会话池 / 上限 5 / 上下文健康（OpenCode · Codex · Claude Code） | 2026-12-26 |
 | dev | DEV-259 | P1 | 池上限 5 口径澄清：per (client, project) 独立计数 + 断言测试 | 2026-12-26 |
 | dev | DEV-260 | P1 | Claude Code 作为 awf-peer 会话客户端与 [awf] 池适配（agent-manager DEV-010） | 2026-12-26 |
+| dev | DEV-261 | P1 | awf-peer 长任务 timeout 后完成回传丢失（agent-manager DEV-011） | 2026-12-26 |
 | dev | DEV-251 | P1 | 骨架 1.6.1 版本号收口（agent-manager DEV-003 派发） | 2026-12-25 |
 | dev | DEV-252 | P1 | 派发跨客户端体验：客户端自启 + 工会三端同步 + 结果回传 | 2026-12-25 |
-| dev | DEV-253 | P1 | 恢复项目级 [awf] 会话复用池（awf-peer） | 2026-12-25 |
 
-*最后更新：2026-12-26 02:19*
+*最后更新：2026-12-26 05:45*
 <!-- awf:status:end -->

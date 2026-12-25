@@ -10,3 +10,4 @@
 2026-12-25 23:48 | skill=dev | event=complete | task_id=DEV-254 | note=上下文健康/过长归档重建/池上限 5（awf-peer 24 用例）；首审需修改 F1/F2 → 修后复审 PASS；本地 commit 不 push
 2026-12-25 23:59 | skill=dev | event=complete | task_id=DEV-255 | note=DEV-255 跨客户端规则统一收口：能力矩阵 + 跨方向回传/拒绝测试，整合 253/254，34 测试、smoke 206、check 通过，复核 PASS
 2026-12-26 00:30 | skill=dev | event=complete | task_id=DEV-257 | note=worktree 规范更正完成：验证+独立复核 PASS 自动合入措辞 + 旧门禁清理 + smoke §37 扩展；轮次 2 复核 PASS
+2026-12-26 05:45 | skill=dev | event=complete | task_id=DEV-261 | note=awf-peer 超时后 late-completion 补发 + --title 守卫；独立复核复审 PASS；awf-peer 51/51、smoke 260、check 通过

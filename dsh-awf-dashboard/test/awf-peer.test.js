@@ -430,7 +430,7 @@ sys.exit(2)
 
   // 隔离真实机上的 lsof，避免测试里 DSH 端口发现穿透到真实 DSH GUI
   const fakeLsof = join(bin, 'lsof')
-  writeFileSync(fakeLsof, '#!/bin/sh\\nexit 1\\n')
+  writeFileSync(fakeLsof, '#!/bin/sh\nexit 1\n')
   chmodSync(fakeLsof, 0o755)
 
   // codex rollout fixture
@@ -562,7 +562,7 @@ sys.exit(2)
         }
         if (dshState.running) {
           dshState.polls += 1
-          if (dshState.polls >= 2) {
+          if (dshState.polls >= (dshState.finishAfterPolls || 2)) {
             dshState.running = false
             dshState.messages.push({ role: 'assistant', text: 'dsh reply: ' + dshState.pending })
             dshState.pending = null
@@ -735,9 +735,10 @@ sys.exit(2)
   ]) delete env[key]
   env.AWF_PEER_AUTOSTART = '0'
   env.AWF_PEER_WATCH_TIMEOUT = '5'
+  env.AWF_PEER_LATE_WATCH_TIMEOUT = '0'
   env.AWF_PROJECT_SYNC = '0'
   return {
-    base, project, env, codexSession, dshServer, dshState, dshGate, ocState,
+    base, project, env, codexSession, dshServer, dshState, dshGate, ocState, fakeLsof,
     codexConfig, codexGlobalState, codexStateDb, codexHome, claudeConfig,
     claudeHome, claudeState, claudeSession, claudeTranscript,
   }
@@ -874,14 +875,14 @@ test('awf-peer: --worker 按客户端优先级选会话（当前客户端优先�
   }
 })
 
-test('awf-peer: --title 复用会话时先更新 OpenCode / DSH 会话标题再派发', async () => {
+test('awf-peer: --title 复用 Worker 会话时先更新 OpenCode / DSH 会话标题再派发', async () => {
   const fixture = await makeFixture()
   seedDshWorkspace(fixture)
   try {
     const ocTitle = '[awf] agent-manager DEV-005 opencode-worker'
     const sentOc = await runPeer(
-      ['send', 'opencode:ses_test', 'retitle oc', '--title', ocTitle, '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
-      fixture.env, fixture.project,
+      ['send', '--worker', 'pet-worker', 'retitle oc', '--title', ocTitle, '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
+      { ...fixture.env, AWF_PEER_CALLER: 'opencode' }, fixture.project,
     )
     assert.equal(sentOc.code, 0, sentOc.stderr)
     const ocDone = JSON.parse(sentOc.stdout)
@@ -892,8 +893,8 @@ test('awf-peer: --title 复用会话时先更新 OpenCode / DSH 会话标题再�
 
     const dshTitle = '[awf] agent-manager DEV-005 dsh-worker'
     const sentDsh = await runPeer(
-      ['send', 'dsh:session-dsh-1', 'retitle dsh', '--title', dshTitle, '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
-      fixture.env, fixture.project,
+      ['send', '--worker', 'pet-worker', 'retitle dsh', '--title', dshTitle, '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
+      { ...fixture.env, AWF_PEER_CALLER: 'dsh' }, fixture.project,
     )
     assert.equal(sentDsh.code, 0, sentDsh.stderr)
     const dshDone = JSON.parse(sentDsh.stdout)
@@ -1017,6 +1018,9 @@ test('awf-peer: 结果精确回传到发起 OpenCode 会话，且同任务不重
     assert.match(callbacks[0].data.text, /done|完成/)
     assert.ok(callbacks[0].data.id.startsWith('msg_awf_peer_reply_'))
     assert.ok(!callbacks.some((item) => item.path.includes('ses_test')))
+    const callbackTitles = JSON.parse(readFileSync(fixture.ocState, 'utf8')).session_titles || {}
+    assert.ok(!('ses_caller' in callbackTitles), '自动回传不得改发起方标题')
+    assert.ok(!('ses_test' in callbackTitles), '自动回传不得改目标任务标题')
 
     const again = await runPeer(['wait', done.task_id, '--timeout', '1', '--json'], env, fixture.project)
     assert.equal(again.code, 0, again.stderr)
@@ -1078,6 +1082,160 @@ test('awf-peer: 超时与失败也会精确回传发起 OpenCode 会话', async 
     assert.equal(callbacks[1].path, '/api/session/ses_caller/prompt')
     assert.match(callbacks[1].data.text, /失败/)
     assert.ok(!callbacks.some((item) => item.path === '/api/session/ses_test/prompt'))
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 超时后 late-completion watcher 继续监视并补发最终完成回传', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = {
+      ...fixture.env,
+      AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller',
+      AWF_PEER_WATCH_TIMEOUT: '1', AWF_PEER_LATE_WATCH_TIMEOUT: '8',
+      FAKE_OC_RUN_DELAY: '2',
+    }
+    const sent = await runPeer(
+      ['send', 'opencode:ses_test', 'late async task', '--project', fixture.project, '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const task = JSON.parse(sent.stdout)
+    let callbacks = []
+    for (let i = 0; i < 100; i += 1) {
+      callbacks = opencodeCallbacks(fixture)
+      if (callbacks.length >= 2) break
+      await sleep(100)
+    }
+    assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
+    assert.equal(callbacks[0].path, '/api/session/ses_caller/prompt')
+    assert.match(callbacks[0].data.text, /超时/)
+    assert.equal(callbacks[1].path, '/api/session/ses_caller/prompt')
+    assert.match(callbacks[1].data.text, /完成/)
+    assert.match(callbacks[1].data.text, /opencode reply: late async task/)
+    assert.ok(!callbacks.some((item) => item.path === '/api/session/ses_test/prompt'))
+
+    const viewed = await runPeer(['status', task.task_id, '--json'], fixture.env, fixture.project)
+    assert.equal(viewed.code, 0, viewed.stderr)
+    const view = JSON.parse(viewed.stdout)
+    assert.equal(view.status, 'done')
+    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'done'])
+    assert.equal(view.late_completion.status, 'done')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 超时后 status/wait 更新 task.result 并补发完成回传', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = {
+      ...fixture.env,
+      AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller',
+      AWF_PEER_LATE_WATCH_TIMEOUT: '0',
+      FAKE_OC_RUN_DELAY: '2',
+    }
+    const timedOut = await runPeer(
+      ['send', 'opencode:ses_test', 'late status task', '--project', fixture.project, '--wait', '--timeout', '1', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(timedOut.code, 2, timedOut.stderr)
+    const task = JSON.parse(timedOut.stdout)
+    assert.equal(task.status, 'timeout')
+    assert.equal(opencodeCallbacks(fixture).length, 1)
+
+    let view = task
+    for (let i = 0; i < 60; i += 1) {
+      const viewed = await runPeer(['status', task.task_id, '--json'], fixture.env, fixture.project)
+      assert.equal(viewed.code, 0, viewed.stderr)
+      view = JSON.parse(viewed.stdout)
+      if (view.status === 'done') break
+      await sleep(100)
+    }
+    assert.equal(view.status, 'done')
+    assert.match(view.result, /opencode reply: late status task/)
+    assert.equal(view.late_completion.status, 'done')
+    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'done'])
+    const callbacks = opencodeCallbacks(fixture)
+    assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
+    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[1].data.text, /完成/)
+
+    const waited = await runPeer(['wait', task.task_id, '--timeout', '5', '--json'], fixture.env, fixture.project)
+    assert.equal(waited.code, 0, waited.stderr)
+    assert.equal(JSON.parse(waited.stdout).status, 'done')
+    assert.equal(opencodeCallbacks(fixture).length, 2, 'wait 不应重发已回传的 done')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 超时后真正失败回传 error 而不是完成', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = {
+      ...fixture.env,
+      AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller',
+      AWF_PEER_LATE_WATCH_TIMEOUT: '0',
+      FAKE_OC_RUN_DELAY: '2', FAKE_OC_RUN_FAIL: '1',
+    }
+    const timedOut = await runPeer(
+      ['send', 'opencode:ses_test', 'late fail task', '--project', fixture.project, '--wait', '--timeout', '1', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(timedOut.code, 2, timedOut.stderr)
+    const task = JSON.parse(timedOut.stdout)
+    assert.equal(task.status, 'timeout')
+
+    const waited = await runPeer(['wait', task.task_id, '--timeout', '5', '--json'], fixture.env, fixture.project)
+    assert.equal(waited.code, 1, waited.stderr)
+    const view = JSON.parse(waited.stdout)
+    assert.equal(view.status, 'error')
+    assert.match(view.error, /OpenCode 执行失败/)
+    assert.equal(view.result, null)
+    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'error'])
+    assert.equal(view.late_completion.status, 'error')
+    const callbacks = opencodeCallbacks(fixture)
+    assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
+    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[1].data.text, /失败/)
+    assert.ok(!/【awf-peer 自动回传】[^\n]*完成/.test(callbacks[1].data.text), '真正失败不得回传为完成')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 同步 --wait 超时后也起 late-completion watcher 补发最终完成', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = {
+      ...fixture.env,
+      AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller',
+      AWF_PEER_LATE_WATCH_TIMEOUT: '8',
+      FAKE_OC_RUN_DELAY: '2',
+    }
+    const timedOut = await runPeer(
+      ['send', 'opencode:ses_test', 'late wait task', '--project', fixture.project, '--wait', '--timeout', '1', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(timedOut.code, 2, timedOut.stderr)
+    const task = JSON.parse(timedOut.stdout)
+    let callbacks = []
+    for (let i = 0; i < 100; i += 1) {
+      callbacks = opencodeCallbacks(fixture)
+      if (callbacks.length >= 2) break
+      await sleep(100)
+    }
+    assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
+    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[1].data.text, /完成/)
+    const viewed = await runPeer(['status', task.task_id, '--json'], fixture.env, fixture.project)
+    assert.equal(JSON.parse(viewed.stdout).status, 'done')
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -1169,12 +1327,12 @@ test('awf-peer: Codex 发起 → OpenCode 目标，结果回发原 Codex 发起�
   }
 })
 
-test('awf-peer: Codex 目标 --title 通过 app-server thread/name/set 落地改名', async () => {
+test('awf-peer: Codex Worker --title 通过 app-server thread/name/set 落地改名', async () => {
   const fixture = await makeFixture()
   try {
-    const env = { ...fixture.env, AWF_PEER_CALLER: 'codex', CODEX_THREAD_ID: fixture.codexSession }
+    const env = { ...fixture.env, AWF_PEER_CALLER: 'dsh' }
     const sent = await runPeer(
-      ['send', 'codex:' + fixture.codexSession, 'codex title', '--title', 'codex 新标题', '--project', fixture.project, '--json'],
+      ['send', '--worker', 'pet-worker-codex', 'codex title', '--title', 'codex 新标题', '--project', fixture.project, '--json'],
       env, fixture.project,
     )
     assert.equal(sent.code, 0, sent.stderr)
@@ -1222,6 +1380,26 @@ test('awf-peer: 空 --title 明确报错，不静默当未传', async () => {
     assert.match(sent.stderr, /--title 不能为空/)
     const after = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
     assert.equal(after, before)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: --title 禁止用于回执/直接目标，且不改发起方或目标标题', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = { ...fixture.env, AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller' }
+    const before = JSON.parse(readFileSync(fixture.ocState, 'utf8')).session_titles || {}
+    const sent = await runPeer(
+      ['send', 'opencode:ses_caller', '回执', '--title', 'DEV-259 完成回执', '--project', fixture.project, '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 1)
+    assert.match(sent.stderr, /--title 仅用于向 Worker 派发/)
+    const after = JSON.parse(readFileSync(fixture.ocState, 'utf8')).session_titles || {}
+    assert.deepEqual(after, before, '被拒绝时不得改标题')
+    assert.equal(opencodeCallbacks(fixture).length, 0, '被拒绝时不得派发任务或回传')
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -2586,6 +2764,48 @@ test('awf-peer: Claude Code 池任务上下文超限 → 自动归档旧、新�
     assert.match(body.result || '', /claude reply: OVERFLOW_TRIGGER 超限任务/)
     const archived = JSON.parse(readFileSync(join(fixture.env.AWF_PEER_HOME, 'claude-archived.json'), 'utf8'))
     assert.ok(archived[oldId])
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: DSH 超时后 status 主动探测发现完成并补发（lsof 耗时真实存在）', async () => {
+  const fixture = await makeFixture()
+  seedDshWorkspace(fixture)
+  try {
+    // 让 lsof 像真实环境一样有耗时；若 refresh_task 用极短 deadline 包住
+    // dsh_connect，deadline 会在轮询前耗尽，DSH 超时任务就永远补不回来。
+    writeFileSync(fixture.fakeLsof, '#!/bin/sh\nsleep 0.03\nexit 1\n')
+    const env = {
+      ...fixture.env,
+      AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller',
+      AWF_PEER_LATE_WATCH_TIMEOUT: '0',
+    }
+    fixture.dshState.finishAfterPolls = 1000
+    const timedOut = await runPeer(
+      ['send', 'dsh:session-dsh-1', 'dsh late status task', '--project', fixture.project,
+        '--wait', '--timeout', '1', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(timedOut.code, 2, timedOut.stderr)
+    const task = JSON.parse(timedOut.stdout)
+    assert.equal(task.status, 'timeout')
+    assert.equal(opencodeCallbacks(fixture).length, 1)
+
+    // 下一次 session/list 才产出最终 assistant 回复，status 应主动探测并补发。
+    fixture.dshState.finishAfterPolls = fixture.dshState.polls + 1
+    const viewed = await runPeer(['status', task.task_id, '--json'], env, fixture.project)
+    assert.equal(viewed.code, 0, viewed.stderr)
+    const view = JSON.parse(viewed.stdout)
+    assert.equal(view.status, 'done')
+    assert.match(view.result, /dsh reply: dsh late status task/)
+    assert.equal(view.late_completion.status, 'done')
+    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'done'])
+    const callbacks = opencodeCallbacks(fixture)
+    assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
+    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[1].data.text, /完成/)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

@@ -8,8 +8,8 @@ OpenCode / DSH / Codex / Claude Code 会话，并可按 task_id 等待结果或�
   awf-peer pool [--project DIR] [--json]                # 查看项目级 [awf] 会话复用池（含 ctx%）
   awf-peer send --pool "任务内容" [--project DIR] [--sender NAME] [--title "新标题"] [--pool-wait 秒]
   awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
-  awf-peer send <client>:<session_id> "任务内容" [--title "新标题"]    # 复用会话时改名
-  awf-peer send --worker <name> "任务内容" [--project DIR] [--wait]   # 按优先级选客户端绑定
+  awf-peer send --worker <name> "任务内容" [--project DIR] [--wait] [--title "新标题"]
+  # --title 仅 --worker / --pool 向 Worker 派发时可用；回执/回复/直接目标不要传 --title
   awf-peer wait <task_id> [--timeout 600] [--json]
   awf-peer read <client>:<session_id> [--last 5] [--json]
   awf-peer status [<task_id>] [--json]
@@ -86,6 +86,14 @@ def iso_time(ms) -> str:
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(ms) / 1000.0))
     except (TypeError, ValueError, OSError):
         return ""
+
+
+def late_watch_timeout() -> int:
+    """超时后的 late-completion 轻量监视窗口（秒）。0 关闭，默认 3600。"""
+    try:
+        return max(0, int(os.environ.get("AWF_PEER_LATE_WATCH_TIMEOUT", "3600") or "3600"))
+    except (TypeError, ValueError):
+        return 3600
 
 
 def state_home() -> Path:
@@ -328,6 +336,39 @@ def detect_caller_session() -> Optional[dict]:
     if caller and session_id.strip():
         return {"client": caller, "session_id": session_id.strip()}
     return None
+
+
+def title_target_is_protected(args, client: str, session_id: str) -> bool:
+    """发起方或回复目标不能被 --title 改标题（尤其 Manager 的回执会话）。"""
+    protected = set()
+    try:
+        caller = detect_caller_session()
+    except PeerError:
+        caller = None
+    if caller:
+        protected.add((str(caller.get("client") or ""), str(caller.get("session_id") or "")))
+    raw = getattr(args, "reply_to", None)
+    if raw:
+        try:
+            protected.add(parse_target(raw))
+        except PeerError:
+            pass
+    return (client, session_id) in protected
+
+
+def ensure_title_target_allowed(args, client: str, session_id: str) -> None:
+    """--title 只用于向 Worker 复用/新建会话时改名，回执/回复禁止改名。"""
+    if getattr(args, "title", None) is None:
+        return
+    if not str(args.title).strip():
+        raise PeerError("--title 不能为空；不修改标题请去掉 --title")
+    if not (getattr(args, "worker", None) or getattr(args, "pool", False)):
+        raise PeerError(
+            "--title 仅用于向 Worker 派发时复用/新建 Worker 会话（--worker / --pool）；"
+            "回执、回复或直接给已有会话发消息不得传 --title"
+        )
+    if title_target_is_protected(args, client, session_id):
+        raise PeerError("--title 不能用于发起方/回执会话：只允许给 Worker 会话改名")
 
 
 def client_priority(caller: str) -> list:
@@ -2146,7 +2187,7 @@ def dsh_overflow_since(api: "DshApi", session_id: str, through_seq, since_seq) -
     return False
 
 
-def dsh_wait(task: dict, deadline: float) -> tuple:
+def dsh_wait(task: dict, deadline: float, poll_seconds: float = 1.0, single_poll: bool = False) -> tuple:
     api, _ = dsh_connect()
     sid = task["session_id"]
     baseline = task.get("baseline") or {}
@@ -2158,7 +2199,10 @@ def dsh_wait(task: dict, deadline: float) -> tuple:
     wait_start = time.time()
     started = False
     empty_done_polls = 0
-    while time.time() < deadline:
+    # single_poll：连上 DSH 后只读一次 session/list（status 的超时补查用）。
+    # 不能用一个极短的 deadline 代替它：dsh_connect 里 lsof/HTTP 的固定耗时
+    # 会先耗完预算，导致轮询一次都没发生。
+    while single_poll or time.time() < deadline:
         rows = api.sessions()
         row = None
         for candidate in rows:
@@ -2209,7 +2253,9 @@ def dsh_wait(task: dict, deadline: float) -> tuple:
                         return "error", "DSH 回合结束但未读到 assistant 输出"
                 else:
                     empty_done_polls = 0
-        time.sleep(1.0)
+        if single_poll:
+            break
+        time.sleep(max(0.0, poll_seconds))
     task["status"] = "timeout"
     return "timeout", f"等待超时（{int(time.time() - wait_start)}s）：任务已送达，可在 DSH GUI 查看或稍后重试 status"
 
@@ -3271,14 +3317,32 @@ def dispatch(client: str, session_id: str, project: str, message: str,
 
 
 def refresh_task(task: dict) -> dict:
-    if task.get("status") in ("done", "error", "timeout"):
+    previous = task.get("status")
+    if previous in ("done", "error"):
         return task
-    if task.get("client") == "opencode":
+    client = task.get("client")
+    if client == "opencode":
         opencode_finalize(task)
-    elif task.get("client") == "codex":
+    elif client == "codex":
         codex_finalize(task)
-    elif task.get("client") == "claude":
+    elif client == "claude":
         claude_finalize(task)
+    elif client == "dsh" and previous == "timeout":
+        # timeout 不是终态：连上 DSH 后只查一次，发现稍后到达的完成/失败。
+        probe_status, probe_detail = dsh_wait(task, time.time(), poll_seconds=0, single_poll=True)
+        if probe_status in ("error", "overflow"):
+            task["status"] = "error"
+            task["error"] = probe_detail
+    if previous == "timeout":
+        if task.get("status") == "running":
+            # 仍在运行：保留 timeout 状态，等待 next wait / late watcher 再探测。
+            task["status"] = "timeout"
+        elif task.get("status") in ("done", "error"):
+            task["late_completion"] = {
+                "detected_at": now_ms(),
+                "status": task.get("status"),
+            }
+            deliver_reply(task, task["status"], str(task.get("result") or task.get("error") or ""))
     save_task(task)
     return task
 
@@ -3381,6 +3445,13 @@ def build_reply_text(task: dict, status: str, detail: str) -> str:
         lines.extend(["", "错误：" + short_text(str(task.get("error") or detail or "执行失败"), 2000)])
     else:
         lines.extend(["", "超时：" + short_text(str(detail or ""), 2000)])
+        lines.extend([
+            "",
+            "超时不是最终结果：任务可能仍在执行。awf-peer 会继续轻量监视"
+            "（默认 3600s，AWF_PEER_LATE_WATCH_TIMEOUT 可调，0 关闭），"
+            "之后完成/失败会再回传；也可用 `awf-peer wait <task_id>` 或 "
+            "`awf-peer status <task_id>` 查看最终结果。",
+        ])
     lines.extend(["", "（此消息由 awf-peer 自动回传给发起会话；不是新的派发任务，不回环派发。）"])
     return "\n".join(lines)
 
@@ -3561,15 +3632,22 @@ def cmd_read(args) -> int:
     return 0
 
 
-def spawn_reply_watcher(task_id: str) -> None:
-    """异步派发时起一个脱离会话的轻量 watcher，终态后主动回传结果。"""
-    try:
-        timeout = int(os.environ.get("AWF_PEER_WATCH_TIMEOUT", "3600") or "3600")
-    except ValueError:
-        timeout = 3600
+def spawn_reply_watcher(task_id: str, initial_timeout: Optional[int] = None) -> None:
+    """异步派发时起一个脱离会话的轻量 watcher，终态后主动回传结果。
+
+    timeout 到期只发 timeout 通知；watcher 继续按 late-watch 窗口探测晚到的完成/失败。
+    """
+    if initial_timeout is None:
+        try:
+            timeout = int(os.environ.get("AWF_PEER_WATCH_TIMEOUT", "3600") or "3600")
+        except ValueError:
+            timeout = 3600
+    else:
+        timeout = max(0, int(initial_timeout))
     try:
         subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "_watch", task_id, "--timeout", str(timeout)],
+            [sys.executable, os.path.abspath(__file__), "_watch", task_id,
+             "--timeout", str(timeout), "--late-timeout", str(late_watch_timeout())],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -3584,7 +3662,10 @@ def cmd_watch(args) -> int:
     """内部命令：等待任务终态并把结果回传给发起会话（不回环派发）。"""
     try:
         task = load_task(args.task_id)
-        wait_task(task, args.timeout)
+        status, _detail = wait_task(task, args.timeout)
+        if status == "timeout" and args.late_timeout > 0:
+            # timeout 只是第一阶段的等待上限：不丢任务，继续轻量监视晚到完成。
+            wait_task(load_task(args.task_id), args.late_timeout)
     except PeerError as error:
         print("awf-peer watcher: " + str(error), file=sys.stderr)
         return 1
@@ -3605,6 +3686,8 @@ def cmd_pool(args) -> int:
 
 def cmd_send(args) -> int:
     project = normalize_project(args.project)
+    if args.title is not None and not str(args.title).strip():
+        raise PeerError("--title 不能为空；不修改标题请去掉 --title")
     if not args.no_reply:
         try:
             if args.reply_to:
@@ -3628,6 +3711,7 @@ def cmd_send(args) -> int:
         message = " ".join(parts).strip()
         selected = resolve_worker(project, args.worker)
         client, session_id = selected["client"], selected["session_id"]
+        ensure_title_target_allowed(args, client, session_id)
     elif args.pool:
         parts = ([args.target] if args.target else []) + list(args.message or [])
         message = " ".join(parts).strip()
@@ -3637,6 +3721,7 @@ def cmd_send(args) -> int:
             raise PeerError("缺少目标：传 <client>:<session_id>，用 --worker <name> 按 Worker 自动选，或用 --pool 复用项目 [awf] 会话")
         client, session_id = parse_target(args.target)
         message = " ".join(args.message or []).strip()
+        ensure_title_target_allowed(args, client, session_id)
     if message == "-" or not message:
         message = sys.stdin.read().strip()
     if not message:
@@ -3685,6 +3770,7 @@ def cmd_send(args) -> int:
                     chosen = {"session_id": new_session_id, "title": pool_title, "created": True, "context": {}}
                 if chosen is not None:
                     session_id = str(chosen["session_id"])
+                    ensure_title_target_allowed(args, client, session_id)
                     task = dispatch(client, session_id, project, message, pool_title)
                     claim_mode = "running"
                     running_now = pool_running_now(client, project, session_id)
@@ -3766,6 +3852,9 @@ def cmd_send(args) -> int:
                 print(task["result"])
             elif status != "done":
                 print(detail)
+        if status == "timeout" and task.get("reply") and late_watch_timeout() > 0:
+            # 同步 --wait 超时后，同样保留一个轻量的 late-completion watcher。
+            spawn_reply_watcher(task["task_id"], initial_timeout=0)
         return 0 if status == "done" else (2 if status == "timeout" else 1)
     if args.json:
         print(json.dumps(task_view(task), ensure_ascii=False, indent=2))
@@ -3873,7 +3962,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
-    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode / Codex / Claude Code）")
+    p_send.add_argument("--title", help="仅 --worker / --pool 向 Worker 派发时更新会话标题；回执/回复不得传")
     p_send.add_argument("--json", action="store_true")
     p_send.set_defaults(func=cmd_send)
 
@@ -3899,6 +3988,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch = sub.add_parser("_watch", help=argparse.SUPPRESS)
     p_watch.add_argument("task_id")
     p_watch.add_argument("--timeout", type=int, default=3600)
+    p_watch.add_argument("--late-timeout", type=int, default=late_watch_timeout())
     p_watch.set_defaults(func=cmd_watch)
     return parser
 
