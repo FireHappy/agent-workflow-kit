@@ -4,4 +4,4 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
-| DEV-265 | P1 | active | lead | 复核者由实现 Worker 自选独立子 agent（Manager 只验收）· 技能/模板/契约固化 + 复核记录写复核者与 baseline |
+| DEV-265 | P1 | review | lead | 复核者由实现 Worker 自选独立子 agent（Manager 只验收）· 技能/模板/契约固化 + 复核记录写复核者与 baseline |
