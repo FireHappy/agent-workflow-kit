@@ -32,7 +32,7 @@ agent-workflow 工作流看板（DSH 客户端插件）：在处理需求时，�
 `dsh-awf-dashboard/skills/` 是**全项目技能唯一源**（不再有 copy 脚本 / 副本 / manifest）：
 
 - `skills/agent-workflow-scaffold/` ← 框架：`SKILL.md` + `bin/awf`（CLI）+ `templates/`（含 `FRAMEWORK_VERSION`）+ `test/`
-- `skills/<name>/` ← 流程技能（dev/debug/docs/review/release/upgrade/team-flow/cross-project-dispatch），与框架技能同级平铺
+- `skills/<name>/` ← 流程技能（dev/debug/docs/review/release/upgrade/team-flow/agent-dispatch），与框架技能同级平铺
 - `package.json` 的 `files` 含 `"skills"`，随插件分发；**装插件即装工作流**。
 - 仓库根不再保留 `skills/`、`bin/`、`templates/`、`SKILL.md` 副本；`install.sh` 将 `dsh-awf-dashboard/skills/` 作为唯一源，以软链接输出到 `~/.agents/skills/`（其他 agent 与 DSH 的唯一技能入口），不再写入 `~/.dsh/skills/`。
 

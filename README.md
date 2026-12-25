@@ -33,7 +33,7 @@ cd ~/Documents/GitHub/agent-workflow-kit
 # 旧参数仍兼容：./install.sh copy  # 现在也按单源软链接处理，不再产生副本
 ```
 
-install 后 DSH 会从 `~/.agents/skills/` 发现所有顶层技能：`agent-workflow-scaffold`（脚手架）+ 8 个流程技能（dev / debug / docs / review / cross-project-dispatch / release / team-flow / upgrade）。唯一源是插件内 `dsh-awf-dashboard/skills/`，凭 frontmatter 的 `whenToUse` 自动匹配加载——`AGENTS.md` 只需按任务类型加载对应技能，不列举清单。
+install 后 DSH 会从 `~/.agents/skills/` 发现所有顶层技能：`agent-workflow-scaffold`（脚手架）+ 8 个流程技能（dev / debug / docs / review / agent-dispatch / release / team-flow / upgrade）。唯一源是插件内 `dsh-awf-dashboard/skills/`，凭 frontmatter 的 `whenToUse` 自动匹配加载——`AGENTS.md` 只需按任务类型加载对应技能，不列举清单。
 
 ## 在项目里使用
 
@@ -54,7 +54,7 @@ install 后 DSH 会从 `~/.agents/skills/` 发现所有顶层技能：`agent-wor
 ~/.agents/skills/agent-workflow-scaffold/bin/awf inbox [--json]
 
 # 跨项目派发（目标有工作流且已登记工作区；默认只发送不等待，--wait 才等待回合结束）
-~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch demo02 .dispatch/tasks/DEV-003.md
+~/.agents/skills/agent-dispatch/scripts/awf-peer list --project .
 ```
 
 生成结果：
@@ -93,23 +93,19 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 
 **忽略 ≠ 不启用**：写入 `.gitignore` 只表示**不入库、不上传**；工作流照常启用，任务账本、状态机、`check` / `status` / `bootstrap` / `awf log` 与跨项目派发都照常可用。不要把它理解为「本仓库不启用工作流」，也不要据此绕过任务账本。
 
-## 跨项目派发
+## 派发（agent-dispatch）
 
-派发工具由 `cross-project-dispatch` 技能自带（`scripts/awf-dispatch`），可独立安装、复制和更新；不再提供 `bin/awf-dispatch` 或脚手架技能下的旧入口。
+派发统一由 `agent-dispatch` 技能处理，一个技能覆盖全部通道：
 
-当任务目标在另一个仓库时，先检查目标是否有工作流、是否已登记为当前 harness 的工作区；都满足后，优先在**目标工作区的会话**中执行，而不是默认 headless。
+- **已有常驻 Worker / 会话优先**：`~/.agents/skills/agent-dispatch/scripts/awf-peer`
+  - `list --project .` 列出当前项目在 OpenCode / DSH / Codex 的会话与状态
+  - `send --worker <名称> "任务"` 按 Worker 标题/session id 匹配并自动选空闲绑定：OpenCode 来源 OpenCode→DSH→Codex；DSH 来源 DSH→OpenCode→Codex；**Codex 最低**
+  - `wait <task_id>` 取结果、`read` 读最近消息、`status` 看派发任务
+- **没有常驻 Worker 时**：同目录一次性 CLI
+  - `claude-run -C <目标目录>`（默认只读，写需 `--write`）
+  - `codex-run -C <目标目录>`（默认只读，`-i` 可识图）
 
-派发遵循**激活式 router** 协议：路由能力只在直接面对**用户原始请求**的节点临时激活（任务票据头部带「来源：用户 | 工作流」标记，缺省=用户，向后兼容）；「来源：工作流」票据允许按需继续转派（深度不限），转派时在票据头部更新「路由裁决」，来源=工作流的再次派发只提示核对转派理由、不拦截。每个 worker 可在项目 `project.yaml` 填 `role` 作**名牌**（一句话自述，`awf find` / `awf projects` 检索时带出；缺省回退 name），router 检索工会时可见。设计权衡与「激活派发 / 转派被拒」两段示意见 [docs/design.md](docs/design.md)「激活式 Router」，名牌说明见同文「worker 名牌（role）」，票据来源字段与派发器校验见 [skills/cross-project-dispatch/SKILL.md](skills/cross-project-dispatch/SKILL.md)「任务票据来源」。`templates/AGENTS.md.tmpl` 任务路由段与`skills/cross-project-dispatch/SKILL.md` 已内置同一规则。
-
-```bash
-~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch <别名|目录> <任务文件>
-~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch demo02 task.md --dry-run   # 只做前置检查
-~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch demo02 task.md --headless # GUI 不可用时
-~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch demo02 task.md --handoff  # 只生成交接单
-~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch demo02 task.md --team     # 任务包附团队执行建议
-```
-
-四道前置门、回退矩阵与任务包格式见技能 `skills/cross-project-dispatch/SKILL.md`（DSH 顶层技能）。
+跨仓库写入由目标项目自己的会话/Worker 执行，调度方不代写；当前工作区内的并行协作才用 `team-flow`。完整说明与优先级规则见技能 `dsh-awf-dashboard/skills/agent-dispatch/SKILL.md`。
 
 ## 工会（全局项目索引）
 
@@ -154,7 +150,7 @@ CI（GitHub Actions）在每次 push 时运行同一套测试。
 - 升级后跑 `./agent-workflow/check_workflow.sh`；旧账本格式问题（归档块缺「状态」字段、旧英文表头 `| Status |`）会得到**可直接执行的修复指引**，无需推断；
 - 升级流程细节（变更清单/保留清单/旧账本迁移/双版本模型）见技能 `skills/upgrade/SKILL.md`（DSH 顶层技能）。
 
-批量升级多个项目时，每个目标在**自己的工作区会话**里执行升级；团队不承载跨仓库任务（任务路由见技能 `skills/upgrade/SKILL.md` 与 `skills/cross-project-dispatch/SKILL.md`）。
+批量升级多个项目时，每个目标在**自己的工作区会话**里执行升级；团队不承载跨仓库任务（任务路由见技能 `skills/upgrade/SKILL.md` 与 `skills/agent-dispatch/SKILL.md`）。
 
 ## 版本
 

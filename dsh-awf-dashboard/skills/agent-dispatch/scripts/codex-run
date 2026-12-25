@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# codex-run — 把任务非交互派给本机 Codex CLI，输出最后一条回复。
+# 兼容 macOS bash 3.2（不使用 mapfile / 关联数组）。
+#
+# 用法：
+#   printf '%s' "prompt" | codex-run [选项] [prompt]
+#   codex-run -i shot.png "看图里是什么界面"
+#   codex-run -C /path/to/repo --write "修掉这个报错"
+#
+# 选项：
+#   -C DIR         工作目录（默认当前目录）
+#   -m MODEL       模型（默认 gpt-6-luna）
+#   -e EFFORT      推理强度 low|medium|high（默认 high）
+#   -s SANDBOX     read-only|workspace-write（默认 read-only；--write 等价 workspace-write）
+#   -i IMG         附图（可重复；放命令行最后，避免吃掉 prompt）
+#   -o FILE        最后一条消息写到 FILE（默认临时文件）
+#   -t SECONDS     超时（默认 600）
+#   --write        等价 -s workspace-write
+#   --resume ID    续跑会话；--last 续跑最近一次
+#   --keep         不传 --ephemeral（落 session，方便续跑）
+#   --json         事件流模式（日志里保留完整事件）
+#   -q             安静：不打印进度日志路径
+#   -h             帮助
+#
+# 输出：stdout = Codex 最后一条消息；stderr = 进度与日志路径。
+# 退出码：0 成功；1 参数/环境错误；2 Codex 失败；124 超时。
+
+set -uo pipefail
+
+P="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+
+find_codex() {
+  local c
+  for c in \
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex" \
+    "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex" \
+    "$HOME/.local/bin/codex" \
+    "/opt/homebrew/bin/codex" \
+    "/usr/local/bin/codex"; do
+    if [ -x "$c" ]; then CODEX_BIN="$c"; return 0; fi
+  done
+  c="$(command -v codex 2>/dev/null || true)"
+  if [ -n "$c" ]; then CODEX_BIN="$c"; return 0; fi
+  return 1
+}
+
+usage() { sed -n '2,30p' "$P" | sed 's/^# \{0,1\}//'; }
+die() { echo "codex-run: $*" >&2; exit 1; }
+
+MODEL="gpt-6-luna"
+EFFORT="high"
+SANDBOX="read-only"
+CWD="$PWD"
+OUT=""
+TIMEOUT=600
+KEEP=0
+JSON=0
+QUIET=0
+RESUME=""
+IMGS=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -C|--cd)     CWD="${2:-}"; shift 2 ;;
+    -m|--model)  MODEL="${2:-}"; shift 2 ;;
+    -e|--effort) EFFORT="${2:-}"; shift 2 ;;
+    -s|--sandbox)SANDBOX="${2:-}"; shift 2 ;;
+    -i|--image)  IMGS[${#IMGS[@]}]="${2:-}"; shift 2 ;;
+    -o|--out)    OUT="${2:-}"; shift 2 ;;
+    -t|--timeout)TIMEOUT="${2:-}"; shift 2 ;;
+    --write)     SANDBOX="workspace-write"; shift ;;
+    --keep)      KEEP=1; shift ;;
+    --json)      JSON=1; shift ;;
+    --resume)    RESUME="${2:-}"; shift 2 ;;
+    --last)      RESUME="last"; shift ;;
+    -q|--quiet)  QUIET=1; shift ;;
+    -h|--help)   usage; exit 0 ;;
+    --)          shift; break ;;
+    -*)          die "未知选项：$1（-h 看帮助）" ;;
+    *)           break ;;
+  esac
+done
+
+PROMPT=""
+if [ $# -gt 0 ]; then
+  PROMPT="$*"
+else
+  # 无位置参数：非交互 shell 里 stdin 可能不是管道，避免卡死
+  if [ -t 0 ]; then die "没有 prompt：请给位置参数，或 printf | codex-run -"; fi
+  PROMPT="$(cat)"
+fi
+[ -n "${PROMPT//[[:space:]]/}" ] || die "prompt 为空"
+
+[ -d "$CWD" ] || die "工作目录不存在：$CWD"
+for img in "${IMGS[@]:-}"; do
+  [ -n "$img" ] || continue
+  [ -f "$img" ] || die "图片不存在：$img"
+done
+
+find_codex || die "找不到 codex 二进制（ChatGPT.app 未安装？）"
+
+TS="$(date +%Y%m%d-%H%M%S)"
+LOG="${TMPDIR:-/tmp}/codex-run-$TS.log"
+[ -n "$OUT" ] || OUT="${TMPDIR:-/tmp}/codex-run-$TS.last.md"
+
+cmd=("$CODEX_BIN" exec -C "$CWD" --skip-git-repo-check --sandbox "$SANDBOX"
+     -m "$MODEL" -c "model_reasoning_effort=\"$EFFORT\"" -o "$OUT")
+[ "$KEEP" -eq 1 ] || cmd+=(--ephemeral)
+[ "$JSON" -eq 1 ] && cmd+=(--json)
+if [ -n "$RESUME" ]; then
+  if [ "$RESUME" = "last" ]; then cmd+=(resume); else cmd+=(resume "$RESUME"); fi
+fi
+for img in "${IMGS[@]:-}"; do
+  [ -n "$img" ] && cmd+=(-i "$img")
+done
+cmd+=(-)
+
+{
+  echo "== codex-run $TS"
+  echo "bin: $CODEX_BIN"
+  echo "cwd: $CWD"
+  echo "model: $MODEL  effort: $EFFORT  sandbox: $SANDBOX  timeout: ${TIMEOUT}s"
+  echo "== prompt =="
+  printf '%s\n' "$PROMPT"
+  echo "== exec =="
+} >"$LOG"
+
+printf '%s' "$PROMPT" | "${cmd[@]}" >>"$LOG" 2>&1 &
+JOB=$!
+(
+  sleep "$TIMEOUT"
+  kill -TERM "$JOB" 2>/dev/null
+) &
+WATCH=$!
+wait "$JOB"; RC=$?
+kill -TERM "$WATCH" 2>/dev/null
+wait "$WATCH" 2>/dev/null
+
+[ "$QUIET" -eq 0 ] && printf '[codex-run] 日志：%s\n' "$LOG" >&2
+
+if [ "$RC" -eq 143 ] || [ "$RC" -eq 137 ]; then
+  echo "codex-run: 超时（${TIMEOUT}s），日志见上" >&2
+  exit 124
+fi
+if [ "$RC" -ne 0 ]; then
+  echo "codex-run: codex 失败 rc=$RC" >&2
+  tail -n 15 "$LOG" >&2
+  exit 2
+fi
+if [ -s "$OUT" ]; then
+  cat "$OUT"
+else
+  echo "codex-run: 成功但没有产出最后消息，见日志" >&2
+  exit 2
+fi

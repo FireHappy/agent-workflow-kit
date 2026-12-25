@@ -21,7 +21,7 @@ metrics: init_success_rate, route_record_rate, check_failure_rate, user_reminder
 
 生成器与产物分离，所以同一套框架可以在不同 harness 之间复用，入口文件不会成为第二份规范。
 
-> 跨项目派发手册在技能 `cross-project-dispatch/SKILL.md`；插件 `skills/` 下与框架技能同级平铺，完整细则集中在该技能内。
+> 派发手册在技能 `agent-dispatch/SKILL.md`；插件 `skills/` 下与框架技能同级平铺，完整细则集中在该技能内。
 
 ## 前置检查
 
@@ -83,7 +83,7 @@ agent-workflow/
 - [ ] `tasks/status.md` 由 `awf status` 生成，含生成说明
 - [ ] `project.yaml` 的 `compile` / `test` 为空时，入口显示“未配置”而不是假命令
 - [ ] 未修改用户已有的 `AGENTS.md` 区块外内容
-- [ ] AGENTS.md 入口含“跨项目派发”路由 → 技能 `cross-project-dispatch/SKILL.md`
+- [ ] AGENTS.md 入口含“派发”路由 → 技能 `agent-dispatch/SKILL.md`
 - [ ] 入口含“任务路由”：有团队能力时优先派发，无则单会话
 - [ ] 需要跨项目发现时，`awf projects` 能列出新项目，`awf find <别名>` 能返回路径
 
@@ -98,7 +98,7 @@ agent-workflow/
 | docs | `docs/SKILL.md` | 认领→大纲与核实→撰写→审阅→归档 |
 | review | `review/SKILL.md` | 复核→通过/需修改→修复→复审→归档 |
 | release | `release/SKILL.md` | 探测→bump→CHANGELOG→tag→收尾 |
-| cross-project | `cross-project-dispatch/SKILL.md` | G1-G4 门→派发→回执→核验→归档 |
+| agent-dispatch | `agent-dispatch/SKILL.md` | 已有会话/Worker 优先（awf-peer）→ 一次性 CLI（claude-run/codex-run）→ 核验 |
 | team-flow | `skills/team-flow/SKILL.md` | 先登记→建队→三轨→质量合同→队长收尾 |
 | upgrade | `skills/upgrade/SKILL.md` | 定位→预览→执行→修复→提交（保留账本历史） |
 
@@ -107,20 +107,19 @@ agent-workflow/
 
 ## 跨项目派发
 
-跨项目派发的**完整手册在技能 `cross-project-dispatch/SKILL.md`**（四道门 → 派发 → 回执 → 核验 → 归档），
-回执/生命周期细则（必报点总表、回执与排版样例）在同一技能 `cross-project-dispatch/SKILL.md` 的「必报点总表」「回执投递通道」「回执正文排版」章节。
-本入口不重复细则（见「禁止事项」）。执行跨项目派发时按 AGENTS.md 路由加载 `cross-project-dispatch/SKILL.md`。
+派发的**完整手册在技能 `agent-dispatch/SKILL.md`**：优先用 `scripts/awf-peer` 向已有 OpenCode/DSH/Codex 会话派发（按客户端优先级选 Worker）；需要一次性 Claude Code / Codex CLI 时用同目录 `claude-run` / `codex-run`。
+本入口不重复细则（见「禁止事项」）。执行派发时按 AGENTS.md 路由加载 `agent-dispatch/SKILL.md`。
 
 ## 安全
 
-`awf-dispatch` 只在本地读取 DSH GUI 的认证 cookie，用于本机 API；不打印、不写入任务文件或日志。不要把 cookie 粘进任何输出。
+`awf-peer` 只在本地读取 DSH GUI 的认证 cookie，用于本机 API；不打印、不写入任务文件或日志。不要把 cookie 粘进任何输出。
 
 ## 禁止事项
 
 - 不要手写 `AGENTS.md` 或 `tasks/*` 来“绕过”脚本生成：入口会与 `project.yaml` 脱节
 - 不要在 `AGENTS.md` 里重复技能细则正文，入口只放路由、铁律、验证命令与技能指针
 - 不要自动 push、不要改写用户已有的提交历史
-- 不要把某个 harness 专属概念写进生成的核心规范；DSH 派发器随 `cross-project-dispatch` 技能的 `scripts/awf-dispatch` 提供，不依赖脚手架；只在需要时使用
+- 不要把某个 harness 专属概念写进生成的核心规范；DSH 适配随 `agent-dispatch` 技能的 `scripts/awf-peer` 提供，不依赖脚手架；只在需要时使用
 
 ## 无 shell 环境
 

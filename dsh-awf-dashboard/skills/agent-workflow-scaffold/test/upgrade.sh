@@ -30,11 +30,11 @@ else
   SKILL_ROOT="$KIT"
 fi
 AWF="$SKILL_ROOT/bin/awf"
-# 派发技能源（仓库形态在插件 skills/ 下；技能形态在 ~/.agents/skills/ 并列）
-if [ -d "$KIT/dsh-awf-dashboard/skills/cross-project-dispatch" ]; then
-  DISPATCH_SKILL="$KIT/dsh-awf-dashboard/skills/cross-project-dispatch"
+# 派发技能源（仓库形态在插件 skills/ 下；技能形态在 $AGENTS_HOME/skills 并列，DEV-235）
+if [ -d "$KIT/dsh-awf-dashboard/skills/agent-dispatch" ]; then
+  DISPATCH_SKILL="$KIT/dsh-awf-dashboard/skills/agent-dispatch"
 else
-  DISPATCH_SKILL="$KIT/../cross-project-dispatch"
+  DISPATCH_SKILL="$KIT/../agent-dispatch"
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/awf-upgrade.XXXXXX")"
 WORK="$(cd "$WORK" && pwd)"
@@ -46,10 +46,13 @@ mkdir -p "$WORK/skills/agent-workflow-scaffold/bin"
 cp "$AWF" "$SKILL_BIN"
 chmod +x "$SKILL_BIN"
 chk() { ( cd "$1" && "$SKILL_BIN" "${@:2}" ); }
-# 隔离守卫（DEV-203/DEV-217）：upgrade 内部 bootstrap/check 硬编码 $HOME/.dsh/skills，不随
-# DSH_AGENTS_HOME 重定向——全局技能实体必须与 checkout 一致，否则测试会静默测旧技能假绿。
+# 隔离守卫（DEV-203/DEV-217）：upgrade 内部 bootstrap/check 走全局技能实体，不随 DSH_AGENTS_HOME
+# 重定向——全局技能实体必须与 checkout 一致，否则测试会静默测旧技能假绿。
 # DEV-217 版本契约：实体根 VERSION/FRAMEWORK_VERSION 已退役，骨架版 = templates/FRAMEWORK_VERSION。
-GLOBAL_SKILL="$HOME/.agents/skills/agent-workflow-scaffold"
+# DEBUG-004：技能落点已统一到 $AGENTS_HOME/skills（DEV-235，默认 ~/.agents/skills）；
+# 旧 ~/.dsh/skills 仅作存量兼容回退，不再作为唯一断言路径。
+GLOBAL_SKILL="${AGENTS_HOME:-$HOME/.agents}/skills/agent-workflow-scaffold"
+[ -f "$GLOBAL_SKILL/bin/awf" ] || GLOBAL_SKILL="$HOME/.dsh/skills/agent-workflow-scaffold"
 GLOBAL_AWF="$GLOBAL_SKILL/bin/awf"
 if [ ! -f "$GLOBAL_AWF" ] || ! cmp -s "$GLOBAL_AWF" "$AWF"; then
   echo "FAIL  全局技能实体与 checkout 不一致（${GLOBAL_AWF}）；请先运行 ./install.sh 再跑本测试" >&2
@@ -119,7 +122,7 @@ fi
 ok "A upgrade 执行成功且 check 通过"
 
 # 断言：骨架模板与 kit 一致（派发工具在技能，不复制到项目；存量副本由 --slim 清理）
-[ -f "$DISPATCH_SKILL/scripts/awf-dispatch" ] || fail "A 派发技能缺少自带脚本（${DISPATCH_SKILL}"
+[ -f "$DISPATCH_SKILL/scripts/awf-peer" ] || fail "A 派发技能缺少自带脚本（${DISPATCH_SKILL}"
 cmp -s "$PA/agent-workflow/templates/AGENTS.md.tmpl" "$SKILL_ROOT/templates/AGENTS.md.tmpl" \
   || fail "A templates/AGENTS.md.tmpl 与 kit 不一致"
 cmp -s "$PA/agent-workflow/templates/pre-commit" "$SKILL_ROOT/templates/pre-commit" \
@@ -140,7 +143,7 @@ ok "A project.yaml / tasks/** 保留"
 
 # 断言：AGENTS.md 按新模板重建（含技能指针式路由）
 grep -q '## 任务路由' "$PA/AGENTS.md" || fail "A AGENTS.md 未按新模板重建"
-grep -q 'cross-project-dispatch/SKILL.md' "$PA/AGENTS.md" || fail "A AGENTS.md 缺派发技能路由指针"
+grep -q 'agent-dispatch/SKILL.md' "$PA/AGENTS.md" || fail "A AGENTS.md 缺派发技能路由指针"
 grep -q '本入口不重复' "$PA/AGENTS.md" || fail "A AGENTS.md 未按技能库指针形态收敛"
 chk "$PA" check >/dev/null || fail "A 升级后 check 未通过"
 ok "A AGENTS.md 重建含技能路由指针，check 通过"

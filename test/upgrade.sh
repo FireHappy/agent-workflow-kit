@@ -31,10 +31,10 @@ else
 fi
 AWF="$SKILL_ROOT/bin/awf"
 # 派发技能源（仓库形态在插件 skills/ 下；技能形态在 $AGENTS_HOME/skills 并列，DEV-235）
-if [ -d "$KIT/dsh-awf-dashboard/skills/cross-project-dispatch" ]; then
-  DISPATCH_SKILL="$KIT/dsh-awf-dashboard/skills/cross-project-dispatch"
+if [ -d "$KIT/dsh-awf-dashboard/skills/agent-dispatch" ]; then
+  DISPATCH_SKILL="$KIT/dsh-awf-dashboard/skills/agent-dispatch"
 else
-  DISPATCH_SKILL="$KIT/../cross-project-dispatch"
+  DISPATCH_SKILL="$KIT/../agent-dispatch"
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/awf-upgrade.XXXXXX")"
 WORK="$(cd "$WORK" && pwd)"
@@ -122,7 +122,7 @@ fi
 ok "A upgrade 执行成功且 check 通过"
 
 # 断言：骨架模板与 kit 一致（派发工具在技能，不复制到项目；存量副本由 --slim 清理）
-[ -f "$DISPATCH_SKILL/scripts/awf-dispatch" ] || fail "A 派发技能缺少自带脚本（${DISPATCH_SKILL}"
+[ -f "$DISPATCH_SKILL/scripts/awf-peer" ] || fail "A 派发技能缺少自带脚本（${DISPATCH_SKILL}"
 cmp -s "$PA/agent-workflow/templates/AGENTS.md.tmpl" "$SKILL_ROOT/templates/AGENTS.md.tmpl" \
   || fail "A templates/AGENTS.md.tmpl 与 kit 不一致"
 cmp -s "$PA/agent-workflow/templates/pre-commit" "$SKILL_ROOT/templates/pre-commit" \
@@ -143,7 +143,7 @@ ok "A project.yaml / tasks/** 保留"
 
 # 断言：AGENTS.md 按新模板重建（含技能指针式路由）
 grep -q '## 任务路由' "$PA/AGENTS.md" || fail "A AGENTS.md 未按新模板重建"
-grep -q 'cross-project-dispatch/SKILL.md' "$PA/AGENTS.md" || fail "A AGENTS.md 缺派发技能路由指针"
+grep -q 'agent-dispatch/SKILL.md' "$PA/AGENTS.md" || fail "A AGENTS.md 缺派发技能路由指针"
 grep -q '本入口不重复' "$PA/AGENTS.md" || fail "A AGENTS.md 未按技能库指针形态收敛"
 chk "$PA" check >/dev/null || fail "A 升级后 check 未通过"
 ok "A AGENTS.md 重建含技能路由指针，check 通过"

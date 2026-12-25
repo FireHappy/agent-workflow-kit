@@ -107,7 +107,7 @@ metrics: trigger_rate, adherence_rate, finding_rate, escaped_defect_rate, user_r
 ## Step 4：回流
 
 - 默认不新建 `dev` 任务，审查意见回写原任务的 `current.md`
-- 原任务状态从 `review` 改回 `active` 或 `blocked`，更新 `下一步` 与 `最近更新`，并按「收工三步」补一条 `awf log --type review` 后回读末行（改正文必配 log）；**状态转换即回执派发方**：修复开始 / 修复完成待复审 / 复审通过或再次不通过，每步主动回执（当前状态 / 结果 / 下一步 / 预计），不因「还在修复」而沉默（状态透明化，细则见 `skills/cross-project-dispatch/SKILL.md`「必报点总表」）
+- 原任务状态从 `review` 改回 `active` 或 `blocked`，更新 `下一步` 与 `最近更新`，并按「收工三步」补一条 `awf log --type review` 后回读末行（改正文必配 log）；**状态转换即回执派发方**：修复开始 / 修复完成待复审 / 复审通过或再次不通过，每步主动回执（当前状态 / 结果 / 下一步 / 预计），不因「还在修复」而沉默（状态转换即回执派发方）
 - 修复完成后**必须重新运行验证命令**，通过后才能重新进入 review
 - 只有审查意见已超出原任务范围、形成独立需求时，才拆分到 `tasks/<type>/todo/`
 

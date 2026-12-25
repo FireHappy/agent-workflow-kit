@@ -57,10 +57,12 @@ for sk in "$SKILL_SRC"/*/; do
   install_skill "$sk_name" "$sk" || exit 1
 done
 
-# awf 属脚手架技能；派发实现由 cross-project-dispatch 技能自带。
-# 唯一派发入口：${PRIMARY}/cross-project-dispatch/scripts/awf-dispatch
+# awf 属脚手架技能；派发实现由 agent-dispatch 技能自带。
+# 唯一派发入口：${PRIMARY}/agent-dispatch/scripts/awf-peer（以及 claude-run / codex-run）
 chmod +x "$PRIMARY/agent-workflow-scaffold/bin/awf" \
          "$PRIMARY/agent-workflow-scaffold/test/smoke.sh" \
-         "$PRIMARY/cross-project-dispatch/scripts/awf-dispatch" 2>/dev/null || true
+         "$PRIMARY/agent-dispatch/scripts/awf-peer" \
+         "$PRIMARY/agent-dispatch/scripts/claude-run" \
+         "$PRIMARY/agent-dispatch/scripts/codex-run" 2>/dev/null || true
 
 echo "验证：bash \"$PRIMARY/agent-workflow-scaffold/test/smoke.sh\""

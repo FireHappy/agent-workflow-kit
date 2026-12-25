@@ -93,7 +93,7 @@ hypothesis-b（假设 2 验证）┤─> fix（根因修复 + 回归）
 
 ## 跨项目边界
 
-跨项目任务由 `cross-project-dispatch/SKILL.md` 承载。本技能只负责当前工作区内的本地团队拆分、成员协作、质量合同和队长收尾。
+跨项目任务由 `agent-dispatch/SKILL.md` 承载。本技能只负责当前工作区内的本地团队拆分、成员协作、质量合同和队长收尾。
 
 ---
 
@@ -124,7 +124,7 @@ hypothesis-b（假设 2 验证）┤─> fix（根因修复 + 回归）
 
 ```sh
 bash test/smoke.sh            # 新增功能必须带新断言
-python3 -c 'import os; from pathlib import Path; p=Path(os.environ.get("AGENTS_HOME", str(Path.home()/".agents")))/"skills/cross-project-dispatch/scripts/awf-dispatch"; compile(p.read_text(encoding="utf-8"), str(p), "exec")'
+python3 -m py_compile "${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts/awf-peer"
 bash -n bin/awf test/smoke.sh
 ./agent-workflow/check_workflow.sh
 git diff --check
@@ -143,7 +143,7 @@ git diff --check
 | 场景 | 用谁的测试 | 含什么 |
 |---|---|---|
 | 当前工作区的 kit 开发 | **kit 的 smoke + check_workflow** + py_compile/bash -n | 新功能必须自带断言进 smoke |
-| 目标仓库任务 | 交给 `cross-project-dispatch/SKILL.md` | 当前团队不直接修改目标仓库 |
+| 目标仓库任务 | 交给 `agent-dispatch/SKILL.md` | 当前团队不直接修改目标仓库 |
 
 > kit 冒烟测试只对当前工作区开发负责。跨仓库任务的校验由目标项目会话完成。
 
@@ -165,7 +165,7 @@ git diff --check
 - 同一时间只开 **1 个团队**；成员 **2–3 人**
 - 成员各自长上下文独立计费；并行的前提是真的有独立工作，不是"人多显得快"
 - 建队前必贴 3 行计划摘要供用户核对；team 启动使用 `approval=automatic`（用户已授权）：跳过 staged 审批直接执行，发现方向错误可立即叫停或改任务
-- 跨项目任务转交 `cross-project-dispatch/SKILL.md`，当前团队不直接承载
+- 跨项目任务转交 `agent-dispatch/SKILL.md`，当前团队不直接承载
 
 ## 6. 默认路由：先判目标仓库，再选通道
 
@@ -174,7 +174,7 @@ git diff --check
 1. **目标仓库 == 当前工作区**（本仓库任务）：
    - 小任务（单行修改、只读查询、跑一次校验）：单会话直接完成，回复里说明原因；
    - 可并行拆分（多模块、修改范围不重叠、共享写点明确、需要独立复核）：建队执行。
-2. 目标仓库不是当前工作区时，转交 `cross-project-dispatch/SKILL.md`。
+2. 目标仓库不是当前工作区时，转交 `agent-dispatch/SKILL.md`。
 
 需求进入后按此顺序处理：
 
@@ -188,7 +188,7 @@ git diff --check
 - 本仓库内的建队使用 `approval=automatic`（用户已授权）：跳过 staged 审批直接执行；建队后仍贴 3 行计划摘要，发现方向错误立即叫停或改任务
 - 计划创建本身必须很短：目标、轨道、成员、DAG、验收命令；不在主对话里替成员干活
 - 主对话不得修改成员正在改的文件；冲突时排队
-- 跨项目任务转交 `cross-project-dispatch/SKILL.md`，不在团队里设 dispatcher 成员层
+- 跨项目任务转交 `agent-dispatch/SKILL.md`，不在团队里设 dispatcher 成员层
 
 ## 7. 发起口令
 

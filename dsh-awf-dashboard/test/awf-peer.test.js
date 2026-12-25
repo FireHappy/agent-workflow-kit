@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const script = join(root, 'skills', 'cross-project-dispatch', 'scripts', 'awf-peer')
+const script = join(root, 'skills', 'agent-dispatch', 'scripts', 'awf-peer')
 
 function runPeer(args, env, cwd) {
   return new Promise((resolve) => {

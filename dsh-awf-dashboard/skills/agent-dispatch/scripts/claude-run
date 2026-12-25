@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""claude-run — 把任务非交互派给本机 Claude Code CLI（claude -p）。
+
+用法：
+  printf '%s' "prompt" | claude-run [选项] [prompt]
+  claude-run -C /path/to/repo "检查这个报错"
+  claude-run -C /path/to/repo --write "修掉这个报错并跑测试"
+  claude-run --resume <session-id> "继续上一步"
+
+选项：
+  -C DIR         工作目录（默认当前目录）
+  -m MODEL       模型（默认跟随 DSH agent-default-model，当前 deepseek-v4-flash）
+  -e EFFORT      推理强度 low|medium|high|xhigh|max（默认跟随 DSH 配置，当前 high）
+  -t SECONDS     超时秒（默认 900）
+  -o FILE        原始 JSON 结果写到 FILE
+  --write        允许写文件并执行 Bash（Edit/Write/Bash 等）；默认只读
+  --resume ID    续跑已有 session（claude --resume）
+  --max-turns N  最多轮数（透传 --max-turns）
+  --json         stdout 输出原始 JSON（默认输出 result 文本）
+  -q             安静：不打印摘要到 stderr
+  -h             帮助
+
+退出码：0 成功；1 参数/环境错误；2 Claude 失败；124 超时。
+
+模型：每次调用现场读 ~/.dsh/profiles/desktop/cordis.patch.yml 的
+agent-default-model（provider/model/reasoningEffort）——那就是 DSH 派发
+会话用的默认模型；DSH 默认改了，这里自动跟随。显式 -m/-e 可覆盖。
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DSH_PATCH = Path.home() / ".dsh" / "profiles" / "desktop" / "cordis.patch.yml"
+FALLBACK_MODEL = "deepseek-v4-flash"
+FALLBACK_EFFORT = "high"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+READ_ONLY_TOOLS = "Read,Grep,Glob"
+WRITE_TOOLS = "Read,Write,Edit,Glob,Grep,Bash"
+
+
+def dsh_defaults():
+    """读 DSH agent-default-model → (model, effort)；失败回退到常量。"""
+    model, effort = FALLBACK_MODEL, FALLBACK_EFFORT
+    try:
+        lines = DSH_PATCH.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return model, effort
+    inside = False
+    for line in lines:
+        if re.match(r"^\s*-\s+id:\s*agent-default-model\s*$", line):
+            inside = True
+            continue
+        if inside and re.match(r"^\s*-\s+id:", line):
+            break
+        if not inside:
+            continue
+        m = re.match(r"^\s+model:\s*['\"]?([^'\"#\s]+)", line)
+        if m:
+            model = m.group(1)
+            continue
+        m = re.match(r"^\s+reasoningEffort:\s*['\"]?([^'\"#\s]+)", line)
+        if m:
+            effort = m.group(1)
+    if effort not in EFFORTS:
+        effort = FALLBACK_EFFORT
+    return model, effort
+
+
+def find_claude():
+    env = os.environ.get("CLAUDE_BIN")
+    if env and os.access(env, os.X_OK):
+        return env
+    w = shutil.which("claude")
+    if w:
+        return w
+    for c in ("/opt/homebrew/bin/claude", "/usr/local/bin/claude",
+              str(Path.home() / ".local/bin/claude")):
+        if os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def die(msg, code=1):
+    print("claude-run: " + msg, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="claude-run", add_help=True,
+                                 description="非交互派发任务给本机 Claude Code（claude -p）")
+    ap.add_argument("-C", "--cwd", default=os.getcwd(), help="工作目录")
+    ap.add_argument("-m", "--model", default=None, help="模型（默认跟随 DSH 默认）")
+    ap.add_argument("-e", "--effort", default=None, choices=EFFORTS, help="推理强度")
+    ap.add_argument("-t", "--timeout", type=int, default=900, help="超时秒（默认 900）")
+    ap.add_argument("-o", "--out", default=None, help="原始 JSON 写到 FILE")
+    ap.add_argument("--write", action="store_true", help="允许写文件 + Bash（默认只读）")
+    ap.add_argument("--resume", default=None, help="续跑已有 session")
+    ap.add_argument("--max-turns", type=int, default=None, dest="max_turns")
+    ap.add_argument("--json", action="store_true", help="stdout 输出原始 JSON")
+    ap.add_argument("-q", "--quiet", action="store_true", help="不打印摘要到 stderr")
+    ap.add_argument("prompt", nargs="*", help="prompt（缺省从 stdin 读）")
+    a = ap.parse_args(argv)
+
+    prompt = " ".join(a.prompt).strip()
+    if not prompt:
+        if sys.stdin.isatty():
+            die("没有 prompt：给位置参数，或 printf '%s' \"$PROMPT\" | claude-run -")
+        prompt = sys.stdin.read().strip()
+    if not prompt:
+        die("prompt 为空")
+
+    cwd = os.path.abspath(os.path.expanduser(a.cwd))
+    if not os.path.isdir(cwd):
+        die("工作目录不存在：%s" % cwd)
+
+    bin_path = find_claude()
+    if not bin_path:
+        die("找不到 claude 二进制（CLAUDE_BIN 或 PATH）")
+
+    dsh_model, dsh_effort = dsh_defaults()
+    model = a.model or os.environ.get("CLAUDE_RUN_MODEL") or dsh_model
+    effort = a.effort or os.environ.get("CLAUDE_RUN_EFFORT") or dsh_effort
+    if effort not in EFFORTS:
+        effort = dsh_effort
+
+    cmd = [bin_path, "-p", prompt, "--output-format", "json",
+           "--model", model, "--effort", effort]
+    if a.write:
+        cmd += ["--permission-mode", "acceptEdits", "--allowedTools", WRITE_TOOLS]
+    else:
+        cmd += ["--permission-mode", "dontAsk", "--tools", READ_ONLY_TOOLS]
+    if a.resume:
+        cmd += ["--resume", a.resume]
+    if a.max_turns:
+        cmd += ["--max-turns", str(a.max_turns)]
+
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    logdir = Path(os.environ.get("TMPDIR", "/tmp"))
+    log_path = logdir / ("claude-run-%s-%d.log" % (ts, os.getpid()))
+    mode = "write" if a.write else "read-only"
+    header = [
+        "== claude-run %s" % ts,
+        "bin: %s" % bin_path,
+        "cwd: %s" % cwd,
+        "model: %s (dsh default: %s)  effort: %s (dsh default: %s)  mode: %s  timeout: %ss"
+        % (model, dsh_model, effort, dsh_effort, mode, a.timeout),
+        "== prompt ==", prompt, "== exec ==",
+    ]
+
+    t0 = time.time()
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                           timeout=a.timeout)
+        rc, stdout, stderr = r.returncode, r.stdout or "", r.stderr or ""
+        timed_out = False
+    except subprocess.TimeoutExpired as e:
+        rc, timed_out = 124, True
+        stdout = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        stderr = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+    wall = time.time() - t0
+
+    try:
+        log_path.write_text("\n".join(header) + "\n\n--- stdout ---\n" + stdout +
+                            "\n--- stderr ---\n" + stderr + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+    if timed_out:
+        print("claude-run: 超时（%ss），日志：%s" % (a.timeout, log_path), file=sys.stderr)
+        return 124
+
+    data = None
+    try:
+        parsed = json.loads(stdout)
+        if isinstance(parsed, list):
+            for item in reversed(parsed):
+                if isinstance(item, dict) and item.get("type") == "result":
+                    data = item
+                    break
+            if data is None and parsed:
+                data = parsed[-1] if isinstance(parsed[-1], dict) else None
+        elif isinstance(parsed, dict):
+            data = parsed
+    except Exception:
+        data = None
+
+    if data is None:
+        print("claude-run: claude 失败 rc=%s" % rc, file=sys.stderr)
+        tail = (stderr or stdout).strip().splitlines()[-8:]
+        for line in tail:
+            print("  " + line[:300], file=sys.stderr)
+        print("[claude-run] 日志：%s" % log_path, file=sys.stderr)
+        return 2
+
+    res = str(data.get("result") or "")
+    is_err = bool(data.get("is_error")) or rc != 0
+    usage = data.get("usage") or {}
+    inp, outp = usage.get("input_tokens"), usage.get("output_tokens")
+    cost = data.get("total_cost_usd")
+    sid = data.get("session_id")
+    if a.out:
+        try:
+            Path(a.out).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as e:
+            print("claude-run: 写 -o 失败：%s" % e, file=sys.stderr)
+
+    if not a.quiet:
+        print("[claude-run] session=%s model=%s turns=%s wall=%.1fs tokens=%s/%s cost=%s log=%s"
+              % (sid, model, data.get("num_turns"), wall, inp, outp, cost, log_path), file=sys.stderr)
+
+    if a.json:
+        sys.stdout.write(json.dumps(data, ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write(res + ("\n" if not res.endswith("\n") else ""))
+
+    return 2 if is_err else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

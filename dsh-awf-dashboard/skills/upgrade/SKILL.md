@@ -37,7 +37,7 @@ metrics: trigger_rate, upgrade_success_rate, migration_failure_rate, rollback_ra
 ## 什么时候用
 
 - 项目仍在用旧版骨架（`check` 提示入口过期 / 模板漂移 / 校验规则不符，或目标骨架版落后）
-- 批量升级多个项目：**每个目标项目在自己的工作区会话里执行**，调度方不代写（见技能 `skills/cross-project-dispatch/SKILL.md` 的「任务路由」——团队不承载跨仓库任务）
+- 批量升级多个项目：**每个目标项目在自己的工作区会话里执行**，调度方不代写（见技能 `skills/agent-dispatch/SKILL.md`——团队不承载跨仓库任务）
 - **不要用**：项目完全没有 agent-workflow（→ `awf init`）；只想改某份工作流内容（→ 直接编辑该项目文件）；只是技能更新（→ 修改技能源，项目无需升级）
 
 ## 显式步骤
@@ -57,7 +57,7 @@ metrics: trigger_rate, upgrade_success_rate, migration_failure_rate, rollback_ra
 | 文件 | 说明 |
 |---|---|
 | `~/.agents/skills/agent-workflow-scaffold/bin/awf` | 生成/校验工具（新增 `upgrade`、check 迁移修复指引随版本生效） |
-| `~/.agents/skills/cross-project-dispatch/scripts/awf-dispatch` | 跨项目派发器 |
+| `~/.agents/skills/agent-dispatch/scripts/awf-peer` | 统一派发 CLI（含 claude-run / codex-run） |
 | `agent-workflow/templates/AGENTS.md.tmpl` | 入口模板（任务路由等规则随之更新） |
 | `agent-workflow/templates/pre-commit` | git pre-commit 钩子模板 |
 | `agent-workflow/README.md` | 规范正文 |
@@ -113,15 +113,9 @@ cd <项目目录> && ./agent-workflow/check_workflow.sh    # 退出码 0
 cd <项目目录> && ~/.agents/skills/agent-workflow-scaffold/bin/awf status       # 刷新摘要
 ```
 
-## 派发票据生命周期（用完即删，不保留存根）
+## 派发记录
 
-批量升级通过 `awf-dispatch` 派发时，每个目标对应一张票据（`.dispatch/tasks/upgrade-v<版本>/<项目>.md`）：
-
-- 票据是**一次性任务文件**：派发时写入、目标完成后**删除**，不留存根（避免 `.dispatch/tasks/` 无限堆积）
-- `.dispatch/` 目录整体在 `.gitignore`（派发运行时产物不入库）；票据删除后账本不保留派发文件
-- 目标**回执核验通过**（锚点=目标版本、check 0 FAIL、本地 commit 落地）→ 删除该票据，并回执核验小结
-- 票据删除时机：目标必报点 10（完成回执）**且派发方核验收讫**后，不等批量全部结束——完成一个删一个
-- 特殊情况：目标门禁不通过（G1-G4 拦截）→ 票据保留至用户决策（补 init / 清理工作区 / 豁免），决策后重派或删除
+批量升级每个目标在自己的工作区会话/Worker 中执行；用 `agent-dispatch` 技能的 `awf-peer`（或 `claude-run` / `codex-run`）派发。运行记录保存在任务状态/日志里，完成后验收目标版本与 `check` 结果，不保留额外票据文件。
 
 ## 验收标准
 

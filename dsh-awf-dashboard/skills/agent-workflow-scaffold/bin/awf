@@ -200,9 +200,9 @@ awf — agent workflow framework
       旧英文表头 | Status |）由 check 输出修复指引。
       详细步骤与验收见 skills/upgrade/SKILL.md。
 
-  awf-dispatch <别名|目录> <任务文件>
-      跨项目派发（DSH 会话适配）：检查目标工作流/工作区后，在目标工作区创建会话执行。
-      由 cross-project-dispatch 技能的 scripts/awf-dispatch 提供，不属于脚手架。
+  awf-peer <list|send|wait|read|status>
+      统一派发 CLI（OpenCode/DSH/Codex 已有会话 + Worker 优先级路由）。
+      由 agent-dispatch 技能的 scripts/awf-peer 提供；另有 claude-run / codex-run 一次性 CLI。
 
 说明:
   init 之后请编辑 agent-workflow/project.yaml，再运行 awf bootstrap。
