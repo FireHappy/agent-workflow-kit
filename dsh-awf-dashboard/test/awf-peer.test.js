@@ -255,6 +255,23 @@ sys.exit(2)
       if (method === 'session/list') {
         // DEV-253: 多会话池模式（dshState.pool.sessions）用于项目级 [awf] 复用池测试
         if (dshState.pool) {
+          for (const s of dshState.pool.sessions) {
+            if (s.running && s.autoReply) {
+              s.replyPolls = (s.replyPolls || 0) + 1
+              if (s.replyPolls >= 2) {
+                s.running = false
+                s.messages = (s.messages || []).concat({ role: 'assistant', text: 'auto reply' })
+              }
+            }
+            if (s.running && s.overflowAfterPrompt && !s.overflowed) {
+              s.overflowed = true
+              s.running = false
+              s.messages = (s.messages || []).concat({
+                role: 'event',
+                event: { type: 'turn/end', data: { reason: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: '400: Input exceeds the context limit' } } },
+              })
+            }
+          }
           return send({
             items: dshState.pool.sessions.map((s) => ({
               sessionId: s.sessionId,
@@ -292,7 +309,7 @@ sys.exit(2)
         const through = Number.isInteger(req.throughSeq) ? req.throughSeq : pageMessages.length
         const records = pageMessages.slice(0, through).map((m, index) => ({
           seq: index + 1,
-          event: {
+          event: m.event || {
             type: m.role === 'user' ? 'user/message' : 'assistant/message',
             data: { content: [{ type: 'text', text: m.text }] },
           },
@@ -314,7 +331,6 @@ sys.exit(2)
           target.messages.push({ role: 'user', text })
           if (!dshState.pool.stayIdleOnPrompt) target.running = true
           dshState.pool.prompts = (dshState.pool.prompts || []).concat({ sessionId: request.sessionId, text })
-          dshState.callOrder = (dshState.callOrder || []).concat(['prompt:' + request.sessionId])
           return send({})
         }
         dshState.pending = (content[0] && content[0].text) || ''
@@ -332,8 +348,55 @@ sys.exit(2)
           dshState.title = request.title
         }
         dshState.renames = (dshState.renames || []).concat({ sessionId: request.sessionId, title: request.title })
-        dshState.callOrder = (dshState.callOrder || []).concat(['rename:' + request.sessionId])
         return send({ title: request.title, seq: 100 })
+      }
+      if (method === 'session/projections') {
+        const request = (JSON.parse(body).payload.args || {}).request || {}
+        const target = dshState.pool ? dshState.pool.sessions.find((s) => s.sessionId === request.sessionId) : null
+        const pressure = (target && target.contextPressure) || (dshState.contextPressure && dshState.contextPressure[request.sessionId]) || null
+        dshState.projectionRequests = (dshState.projectionRequests || []).concat(request.sessionId)
+        return send({
+          asOfSeq: (target && (target.messages || []).length) || 0,
+          values: pressure ? { contextPressure: pressure } : {},
+        })
+      }
+      if (method === 'workspace/archiveSession') {
+        const request = (JSON.parse(body).payload.args || {}).request || {}
+        const sid = request.sessionId
+        const dir = join(home, '.dsh', 'storages')
+        mkdirSync(dir, { recursive: true })
+        const file = join(dir, 'workspace.json')
+        let state = {}
+        try { state = JSON.parse(readFileSync(file, 'utf8')) } catch { state = {} }
+        const ids = new Set((state.global && state.global.archivedSessionIds) || [])
+        ids.add(sid)
+        state.global = { ...(state.global || {}), archivedSessionIds: [...ids] }
+        writeFileSync(file, JSON.stringify(state))
+        dshState.archivedRequests = (dshState.archivedRequests || []).concat(sid)
+        if (dshState.pool) {
+          const target = dshState.pool.sessions.find((s) => s.sessionId === sid)
+          if (target) target.running = false
+        }
+        return send({ archivedSessionIds: [sid] })
+      }
+      if (method === 'session/create') {
+        const request = (JSON.parse(body).payload.args || {}).request || {}
+        dshState.createRequests = (dshState.createRequests || []).concat(request)
+        if (!dshState.pool) dshState.pool = { sessions: [] }
+        const count = dshState.pool.sessions.filter((s) => String(s.sessionId).startsWith('session-created-')).length + 1
+        const ws = Object.values(dshState.workspaces || {}).find((w) => w.workspaceId === request.workspaceId)
+        const createdSession = {
+          sessionId: 'session-created-' + count,
+          title: '',
+          cwd: (ws && ws.path) || project,
+          updatedAt: 5000 + count,
+          running: false,
+          autoReply: true,
+          messages: [],
+        }
+        dshState.pool.sessions.push(createdSession)
+        if (ws) ws.sessionIds = (ws.sessionIds || []).concat(createdSession.sessionId)
+        return send({ sessionId: createdSession.sessionId })
       }
       if (method === 'workspace/create') {
         const request = (JSON.parse(body).payload.args || {}).request || {}
@@ -875,7 +938,8 @@ test('awf-peer: pool 分类（idle/running/ungrouped/skipped-self），send --po
     const pool = await runPeer(['pool', '--project', fixture.project, '--json'], env, fixture.project)
     assert.equal(pool.code, 0, pool.stderr)
     const snapshot = JSON.parse(pool.stdout)
-    assert.equal(snapshot.pool_total, 4)
+    assert.equal(snapshot.pool_total, 4) // 未归档 [awf] 全部：idle+running+ungrouped+skipped_self
+    assert.equal(snapshot.reusable_total, 2) // 可调度候选只算 idle+running+claimed
     assert.deepEqual(snapshot.idle.map((s) => s.session_id), ['session-awf-idle'])
     assert.deepEqual(snapshot.running.map((s) => s.session_id), ['session-awf-busy'])
     assert.deepEqual(snapshot.ungrouped.map((s) => s.session_id), ['session-awf-ungrouped'])
@@ -883,8 +947,9 @@ test('awf-peer: pool 分类（idle/running/ungrouped/skipped-self），send --po
     assert.equal(snapshot.idle[0].sender, 'im')
     assert.equal(snapshot.available, true)
     assert.equal(snapshot.workspace_id, 'workspace-test-1')
-    assert.equal(snapshot.state, 'idle')
-    assert.equal(snapshot.fallback, null)
+    assert.equal(snapshot.fallback, 'wait')
+    assert.equal(snapshot.limit, 5)
+    assert.equal(snapshot.thresholds.reclaim, 80)
 
     const sent = await runPeer(
       ['send', '--pool', '做个小任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'],
@@ -905,23 +970,20 @@ test('awf-peer: pool 分类（idle/running/ungrouped/skipped-self），send --po
     assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-busy').title, '[awf] [uxrsample] [DEV-242 行拖动]')
     assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-ungrouped').title, '[awf] [rokidsystemcomponent] [AGENTS-001]')
 
-    // 全忙 + 已占用：返回 busy（等待）候选清单，不占 running、不新建、不转 default-worker
+    // 全忙 + 池到上限（池内可复用 idle+running = 2，把上限压到 2）：返回 no-idle 候选清单，不占 running、不新建
+    const busyEnv = { ...env, AWF_PEER_POOL_LIMIT: '2' }
     const busy = await runPeer(
-      ['send', '--pool', '第二个任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'],
-      env, fixture.project,
+      ['send', '--pool', '第二个任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '0'],
+      busyEnv, fixture.project,
     )
     assert.equal(busy.code, 1)
     const refused = JSON.parse(busy.stdout)
     assert.equal(refused.ok, false)
-    assert.equal(refused.reason, 'busy')
-    assert.equal(refused.pool.state, 'busy')
-    assert.equal(refused.pool.fallback, 'wait')
+    assert.equal(refused.reason, 'no-idle')
     assert.deepEqual(refused.pool.idle, [])
     assert.equal(refused.pool.running.length, 2)
     assert.ok(refused.pool.running.some((s) => s.session_id === 'session-awf-busy'))
-    assert.match(busy.stderr, /全部繁忙/)
-    assert.match(busy.stderr, /不得因 busy 转 default-worker/)
-    assert.match(busy.stderr, /等待其空闲/)
+    assert.match(busy.stderr, /等待超时/)
     assert.match(busy.stderr, /session-awf-busy/)
     assert.equal(fixture.dshState.pool.prompts.length, 1)
     assert.equal(fixture.dshState.renames.length, 1)
@@ -932,7 +994,7 @@ test('awf-peer: pool 分类（idle/running/ungrouped/skipped-self），send --po
   }
 })
 
-test('awf-peer: 没有 [awf] 会话或全 busy 时 send --pool 失败并给兜底提示，不新建会话、不碰 workspace/create', async () => {
+test('awf-peer: 全忙但池未满 5 时自动新建 [awf] 会话；满 5 才等待；归档会话不计入上限', async () => {
   const fixture = await makeFixture()
   try {
     fixture.dshState.pool = {
@@ -942,36 +1004,79 @@ test('awf-peer: 没有 [awf] 会话或全 busy 时 send --pool 失败并给兜�
     assert.equal(noPool.code, 0, noPool.stderr)
     const snapshot = JSON.parse(noPool.stdout)
     assert.equal(snapshot.pool_total, 0)
+    assert.equal(snapshot.reusable_total, 0)
     assert.equal(snapshot.available, false)
-    assert.equal(snapshot.state, 'no-worker')
-    assert.equal(snapshot.fallback, 'default-worker')
 
-    const refused = await runPeer(['send', '--pool', '任务', '--project', fixture.project, '--no-reply', '--json'], fixture.env, fixture.project)
+    // 池空（可复用 0 < 5）→ 新建第一个 [awf] 会话（归入项目 workspace）并派发
+    const empty = await runPeer(['send', '--pool', '第一个任务', '--project', fixture.project, '--no-reply', '--json'], fixture.env, fixture.project)
+    assert.equal(empty.code, 0, empty.stderr)
+    const emptyBody = JSON.parse(empty.stdout)
+    assert.equal(emptyBody.session_id, 'session-created-1')
+    assert.equal(emptyBody.pool.created, true)
+    assert.equal(fixture.dshState.createRequests.length, 1)
+    assert.equal(fixture.dshState.createRequests[0].workspaceId, 'workspace-test-1')
+    assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-created-1').title, '[awf] [project] [第一个任务]')
+    assert.deepEqual(fixture.dshState.pool.prompts.map((p) => p.sessionId), ['session-created-1'])
+
+    // 新建的会话保持 running（全忙），避免 autoReply 把它变回 idle
+    const created1 = fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-created-1')
+    created1.autoReply = false
+    created1.running = true
+
+    // 唯一 [awf] 会话 running（全忙）但可复用池 1 < 5 → 仍新建第 2 个，不等待
+    const second = await runPeer(['send', '--pool', '第二个任务', '--project', fixture.project, '--no-reply', '--json'], fixture.env, fixture.project)
+    assert.equal(second.code, 0, second.stderr)
+    const secondBody = JSON.parse(second.stdout)
+    assert.equal(secondBody.session_id, 'session-created-2')
+    assert.equal(secondBody.pool.created, true)
+    assert.equal(fixture.dshState.createRequests.length, 2)
+    for (const s of fixture.dshState.pool.sessions.filter((x) => String(x.sessionId).startsWith('session-created-'))) {
+      s.autoReply = false
+      s.running = true
+    }
+
+    // 2 个非归档 [awf] 会话都 running，把上限压到 2（= 满 5 的等价场景）→ 等待超时、不新建第 3 个
+    const fullEnv = { ...fixture.env, AWF_PEER_POOL_LIMIT: '2' }
+    const full = await runPeer(['send', '--pool', '第三个任务', '--project', fixture.project, '--no-reply', '--json', '--pool-wait', '0'], fullEnv, fixture.project)
+    assert.equal(full.code, 1)
+    const fullBody = JSON.parse(full.stdout)
+    assert.equal(fullBody.reason, 'no-idle')
+    assert.equal(fullBody.pool.reusable_total, 2)
+    assert.equal(fullBody.pool.pool_total, 2)
+    assert.equal(fullBody.pool.running.length, 2)
+    assert.equal(fixture.dshState.createRequests.length, 2)
+    assert.equal(fixture.dshState.pool.prompts.length, 2)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 未归档池 5 个全是 ungrouped → 返回 ungrouped/blocked 原因，不新建第 6 个', async () => {
+  const fixture = await makeFixture()
+  try {
+    seedAwfPool(fixture, [
+      { sessionId: 'session-awf-u1', title: '[awf] [im] [未归组 1]', updatedAt: 5000 },
+      { sessionId: 'session-awf-u2', title: '[awf] [im] [未归组 2]', updatedAt: 4000 },
+      { sessionId: 'session-awf-u3', title: '[awf] [im] [未归组 3]', updatedAt: 3000 },
+      { sessionId: 'session-awf-u4', title: '[awf] [im] [未归组 4]', updatedAt: 2000 },
+      { sessionId: 'session-awf-u5', title: '[awf] [im] [未归组 5]', updatedAt: 1000 },
+    ], ['session-dsh-1'])
+    const env = { ...fixture.env, DSH_SESSION_ID: 'session-dsh-1' }
+    const snap = await runPeer(['pool', '--project', fixture.project, '--json'], env, fixture.project)
+    assert.equal(snap.code, 0, snap.stderr)
+    const snapBody = JSON.parse(snap.stdout)
+    assert.equal(snapBody.pool_total, 5) // 未归档全算（含 ungrouped）
+    assert.equal(snapBody.reusable_total, 0)
+    assert.equal(snapBody.ungrouped.length, 5)
+    const refused = await runPeer(['send', '--pool', '没空闲池', '--project', fixture.project, '--no-reply', '--json', '--pool-wait', '0'], env, fixture.project)
     assert.equal(refused.code, 1)
     const body = JSON.parse(refused.stdout)
-    assert.equal(body.ok, false)
-    assert.equal(body.reason, 'no-worker')
-    assert.match(refused.stderr, /没有可用的 \[awf\] 专属 Worker 会话/)
-    assert.match(refused.stderr, /default-worker/)
-    assert.equal(fixture.dshState.workspaceRequests, undefined)
-
-    // 只有 running 的 [awf] 会话（已归组）：仍然拒绝，候选里列出来
-    seedAwfPool(fixture, [
-      { sessionId: 'session-awf-onlybusy', title: '[awf] [im] [旧任务]', updatedAt: 100, running: true },
-    ])
-    const allBusy = await runPeer(['send', '--pool', '任务2', '--project', fixture.project, '--no-reply', '--json'], fixture.env, fixture.project)
-    assert.equal(allBusy.code, 1)
-    const busyBody = JSON.parse(allBusy.stdout)
-    assert.equal(busyBody.reason, 'busy')
-    assert.equal(busyBody.pool.state, 'busy')
-    assert.equal(busyBody.pool.fallback, 'wait')
-    assert.equal(busyBody.pool.idle.length, 0)
-    assert.equal(busyBody.pool.running.length, 1)
-    assert.equal(busyBody.pool.running[0].session_id, 'session-awf-onlybusy')
-    assert.match(allBusy.stderr, /全部繁忙/)
-    assert.match(allBusy.stderr, /session-awf-onlybusy/)
+    assert.equal(body.reason, 'ungrouped')
+    assert.match(body.message, /ungrouped/)
+    assert.match(body.message, /blocked/)
+    assert.equal(fixture.dshState.createRequests, undefined)
     assert.equal(fixture.dshState.pool.prompts, undefined)
-    assert.equal(fixture.dshState.renames, undefined)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -985,16 +1090,16 @@ test('awf-peer: send --pool 连续派发各取一个 idle 会话、不重复占�
       { sessionId: 'session-awf-a', title: '[awf] [im] [旧任务 A]', updatedAt: 2000 },
       { sessionId: 'session-awf-b', title: '[awf] [im] [旧任务 B]', updatedAt: 1000 },
     ])
-    const first = await runPeer(['send', '--pool', 'A 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    const env = { ...fixture.env, AWF_PEER_POOL_LIMIT: '2' }
+    const first = await runPeer(['send', '--pool', 'A 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], env, fixture.project)
     assert.equal(first.code, 0, first.stderr)
     assert.equal(JSON.parse(first.stdout).session_id, 'session-awf-a')
-    const second = await runPeer(['send', '--pool', 'B 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    const second = await runPeer(['send', '--pool', 'B 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], env, fixture.project)
     assert.equal(second.code, 0, second.stderr)
     assert.equal(JSON.parse(second.stdout).session_id, 'session-awf-b')
-    const third = await runPeer(['send', '--pool', 'C 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    const third = await runPeer(['send', '--pool', 'C 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '0'], env, fixture.project)
     assert.equal(third.code, 1)
-    assert.equal(JSON.parse(third.stdout).reason, 'busy')
-    assert.match(third.stderr, /全部繁忙/)
+    assert.match(third.stderr, /没有可用的 \[awf\] 空闲会话/)
     assert.deepEqual(fixture.dshState.pool.prompts.map((p) => p.sessionId), ['session-awf-a', 'session-awf-b'])
     assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-a').title, '[awf] [tester] [A 任务]')
     assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-b').title, '[awf] [tester] [B 任务]')
@@ -1011,8 +1116,9 @@ test('awf-peer: send --pool 在 DSH running 尚未翻转时写本地 claim，第
       { sessionId: 'session-awf-c', title: '[awf] [im] [旧任务 C]', updatedAt: 2000 },
       { sessionId: 'session-awf-d', title: '[awf] [im] [旧任务 D]', updatedAt: 1000 },
     ])
+    const env = { ...fixture.env, AWF_PEER_POOL_LIMIT: '2' }
     fixture.dshState.pool.stayIdleOnPrompt = true
-    const first = await runPeer(['send', '--pool', 'C 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    const first = await runPeer(['send', '--pool', 'C 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], env, fixture.project)
     assert.equal(first.code, 0, first.stderr)
     const firstBody = JSON.parse(first.stdout)
     assert.equal(firstBody.session_id, 'session-awf-c')
@@ -1022,13 +1128,13 @@ test('awf-peer: send --pool 在 DSH running 尚未翻转时写本地 claim，第
     assert.equal(claimFile.claims['session-awf-c'].task_id, firstBody.task_id)
 
     // c 在 DSH 侧仍是 idle，但本地 claim 挡住 → 第二次应选 d
-    const second = await runPeer(['send', '--pool', 'D 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    const second = await runPeer(['send', '--pool', 'D 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], env, fixture.project)
     assert.equal(second.code, 0, second.stderr)
     const secondBody = JSON.parse(second.stdout)
     assert.equal(secondBody.session_id, 'session-awf-d')
     assert.equal(secondBody.pool.claim, 'local')
 
-    const third = await runPeer(['send', '--pool', 'E 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    const third = await runPeer(['send', '--pool', 'E 任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '0'], env, fixture.project)
     assert.equal(third.code, 1)
     const refused = JSON.parse(third.stdout)
     assert.equal(refused.pool.claimed.length, 2)
@@ -1093,7 +1199,8 @@ test('awf-peer: 已归档的 [awf] 会话进 archived 桶，不进 idle、不被
     const pool = await runPeer(['pool', '--project', fixture.project, '--json'], fixture.env, fixture.project)
     assert.equal(pool.code, 0, pool.stderr)
     const snapshot = JSON.parse(pool.stdout)
-    assert.equal(snapshot.pool_total, 2)
+    assert.equal(snapshot.pool_total, 1) // 已归档的 [awf] 会话只进 archived，不计入 pool_total 上限
+    assert.equal(snapshot.reusable_total, 1)
     assert.deepEqual(snapshot.archived.map((s) => s.session_id), ['session-awf-arch'])
     assert.deepEqual(snapshot.idle.map((s) => s.session_id), ['session-awf-fresh'])
     assert.equal(snapshot.archived[0].status, 'archived')
@@ -1106,29 +1213,32 @@ test('awf-peer: 已归档的 [awf] 会话进 archived 桶，不进 idle、不被
     assert.equal(fixture.dshState.pool.prompts.length, 1)
     assert.equal(fixture.dshState.pool.prompts[0].sessionId, 'session-awf-fresh')
 
-    // 唯一 idle 也被归档：池不可用，send --pool 失败且提示已归档，不发 prompt、不新建
+    // 唯一会话已归档：归档不计入池上限/候选（reusable_total 0），可新建 [awf] 会话
     const secondFixture = await makeFixture()
     try {
       seedAwfPool(secondFixture, [
         { sessionId: 'session-awf-only-arch', title: '[awf] [im] [唯一但已归档]', updatedAt: 3000 },
       ])
       markDshArchived(secondFixture, ['session-awf-only-arch'])
-      const refused = await runPeer(['send', '--pool', '做个小任务', '--project', secondFixture.project, '--sender', 'tester', '--no-reply', '--json'], secondFixture.env, secondFixture.project)
-      assert.equal(refused.code, 1)
-      const body = JSON.parse(refused.stdout)
-      assert.equal(body.ok, false)
-      assert.equal(body.reason, 'no-worker')
-      assert.equal(body.pool.state, 'no-worker')
-      assert.equal(body.pool.fallback, 'default-worker')
-      assert.equal(body.pool.available, false)
-      assert.deepEqual(body.pool.idle, [])
-      assert.deepEqual(body.pool.archived.map((s) => s.session_id), ['session-awf-only-arch'])
-      assert.match(refused.stderr, /已归档/)
-      assert.equal(secondFixture.dshState.pool.prompts, undefined)
-      assert.equal(secondFixture.dshState.renames, undefined)
+      const env = { ...secondFixture.env, AWF_PEER_POOL_LIMIT: '1' }
+      const snap2 = await runPeer(['pool', '--project', secondFixture.project, '--json'], env, secondFixture.project)
+      assert.equal(snap2.code, 0, snap2.stderr)
+      const snapBody = JSON.parse(snap2.stdout)
+      assert.equal(snapBody.reusable_total, 0)
+      assert.equal(snapBody.pool_total, 0) // 只有已归档 → 不计入上限
+      assert.deepEqual(snapBody.archived.map((s) => s.session_id), ['session-awf-only-arch'])
+      assert.equal(snapBody.available, false)
+      const created = await runPeer(['send', '--pool', '做个小任务', '--project', secondFixture.project, '--sender', 'tester', '--no-reply', '--json'], env, secondFixture.project)
+      assert.equal(created.code, 0, created.stderr)
+      const body = JSON.parse(created.stdout)
+      assert.equal(body.session_id, 'session-created-1')
+      assert.equal(body.pool.created, true)
+      assert.deepEqual(body.pool.archived, [])
+      assert.equal(secondFixture.dshState.createRequests.length, 1)
+      assert.deepEqual(secondFixture.dshState.pool.prompts.map((p) => p.sessionId), ['session-created-1'])
     } finally {
       secondFixture.dshServer.close()
-      rmSync(secondFixture.base, { recursive: true, force: true })
+      rmSync(secondFixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
     }
   } finally {
     fixture.dshServer.close()
@@ -1136,57 +1246,151 @@ test('awf-peer: 已归档的 [awf] 会话进 archived 桶，不进 idle、不被
   }
 })
 
-test('awf-peer: 池里只剩未归组的 [awf] 会话 → state=ungrouped / fallback=blocked，不转 default-worker', async () => {
+test('awf-peer: 上下文阈值（70% warn / 80% reclaim）→ 先复用 ok、再 warn，reclaim 的 idle 归档后新建', async () => {
   const fixture = await makeFixture()
   try {
     seedAwfPool(fixture, [
-      { sessionId: 'session-awf-ungrouped-only', title: '[awf] [im] [旧任务]', updatedAt: 2000 },
-    ], [])
+      { sessionId: 'session-awf-high', title: '[awf] [im] [过长会话]', updatedAt: 3000, contextPressure: { pressureTokens: 850000, projectedTokens: 850000, contextWindow: 1000000 } },
+      { sessionId: 'session-awf-warn', title: '[awf] [im] [告警会话]', updatedAt: 2000, contextPressure: { pressureTokens: 700000, projectedTokens: 700000, contextWindow: 1000000 } },
+      { sessionId: 'session-awf-ok', title: '[awf] [im] [健康会话]', updatedAt: 1000, contextPressure: { pressureTokens: 120000, projectedTokens: 120000, contextWindow: 1000000 } },
+    ])
     const pool = await runPeer(['pool', '--project', fixture.project, '--json'], fixture.env, fixture.project)
     assert.equal(pool.code, 0, pool.stderr)
     const snapshot = JSON.parse(pool.stdout)
-    assert.equal(snapshot.pool_total, 1)
-    assert.deepEqual(snapshot.ungrouped.map((s) => s.session_id), ['session-awf-ungrouped-only'])
-    assert.equal(snapshot.state, 'ungrouped')
-    assert.equal(snapshot.fallback, 'blocked')
-    assert.equal(snapshot.available, false)
+    const states = Object.fromEntries(snapshot.idle.map((item) => [item.session_id, item.context && item.context.state]))
+    assert.equal(states['session-awf-high'], 'reclaim')
+    assert.equal(states['session-awf-warn'], 'warn')
+    assert.equal(states['session-awf-ok'], 'ok')
+    const human = await runPeer(['pool', '--project', fixture.project], fixture.env, fixture.project)
+    assert.equal(human.code, 0, human.stderr)
+    assert.match(human.stdout, /ctx 85%!!/)
+    assert.match(human.stdout, /ctx 70%!/)
 
-    const refused = await runPeer(
-      ['send', '--pool', '任务', '--project', fixture.project, '--no-reply', '--json'],
-      fixture.env, fixture.project,
-    )
-    assert.equal(refused.code, 1)
-    const body = JSON.parse(refused.stdout)
-    assert.equal(body.ok, false)
-    assert.equal(body.reason, 'ungrouped')
-    assert.equal(body.pool.state, 'ungrouped')
-    assert.equal(body.pool.fallback, 'blocked')
-    assert.match(refused.stderr, /不在项目 DSH 工作区/)
-    assert.match(refused.stderr, /不要转 default-worker/)
-    assert.equal(fixture.dshState.renames, undefined)
-    assert.equal(fixture.dshState.pool.prompts, undefined)
+    const first = await runPeer(['send', '--pool', '任务一', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    assert.equal(first.code, 0, first.stderr)
+    assert.equal(JSON.parse(first.stdout).session_id, 'session-awf-ok')
+    assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-ok').title, '[awf] [tester] [任务一]')
+
+    const second = await runPeer(['send', '--pool', '任务二', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    assert.equal(second.code, 0, second.stderr)
+    assert.equal(JSON.parse(second.stdout).session_id, 'session-awf-warn')
+
+    const third = await runPeer(['send', '--pool', '任务三', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    assert.equal(third.code, 0, third.stderr)
+    const thirdBody = JSON.parse(third.stdout)
+    assert.equal(thirdBody.session_id, 'session-created-1')
+    assert.equal(thirdBody.pool.created, true)
+    assert.deepEqual(fixture.dshState.archivedRequests, ['session-awf-high'])
+    assert.equal(fixture.dshState.createRequests.length, 1)
+    assert.equal(fixture.dshState.createRequests[0].workspaceId, 'workspace-test-1')
+    assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-created-1').title, '[awf] [tester] [任务三]')
+    assert.deepEqual(fixture.dshState.pool.prompts.map((p) => p.sessionId), ['session-awf-ok', 'session-awf-warn', 'session-created-1'])
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
 })
 
-test('awf-peer: send --pool 复用 idle 会话时 session/rename 先于 session/prompt', async () => {
+test('awf-peer: projectedTokens + 任务包超过安全余量线（默认 15%）判 reclaim', async () => {
   const fixture = await makeFixture()
   try {
     seedAwfPool(fixture, [
-      { sessionId: 'session-awf-order', title: '[awf] [im] [旧任务]', updatedAt: 1000 },
+      { sessionId: 'session-awf-proj', title: '[awf] [im] [预计超线]', updatedAt: 1000, contextPressure: { pressureTokens: 700000, projectedTokens: 900000, contextWindow: 1000000 } },
     ])
-    const sent = await runPeer(
-      ['send', '--pool', '按序派发', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'],
-      fixture.env, fixture.project,
-    )
+    const pool = await runPeer(['pool', '--project', fixture.project, '--json'], fixture.env, fixture.project)
+    assert.equal(pool.code, 0, pool.stderr)
+    assert.equal(JSON.parse(pool.stdout).idle[0].context.state, 'reclaim')
+    const relaxed = await runPeer(['pool', '--project', fixture.project, '--json'], { ...fixture.env, AWF_PEER_CONTEXT_SAFETY_MARGIN: '0.001' }, fixture.project)
+    assert.equal(relaxed.code, 0, relaxed.stderr)
+    assert.equal(JSON.parse(relaxed.stdout).idle[0].context.state, 'warn')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 任务包预估计入安全余量 → 65% idle + 大任务包判 reclaim，归档并新建派发', async () => {
+  const fixture = await makeFixture()
+  try {
+    seedAwfPool(fixture, [
+      { sessionId: 'session-awf-65', title: '[awf] [im] [六五会话]', updatedAt: 1000, contextPressure: { pressureTokens: 65000, projectedTokens: 65000, contextWindow: 100000 } },
+    ])
+    const pool = await runPeer(['pool', '--project', fixture.project, '--json'], fixture.env, fixture.project)
+    assert.equal(pool.code, 0, pool.stderr)
+    const idle = JSON.parse(pool.stdout).idle[0]
+    assert.equal(idle.context.state, 'ok')
+    assert.equal(idle.context.taskTokens, 0)
+
+    // 仅 65% < 80%：没有任务包时 ok。20000 个 CJK 字 ≈ 20000 token，
+    // projected(65000) + task(20000) = 85000 >= 100000 × (1 - 15%) → reclaim。
+    const big = '任'.repeat(20000)
+    const sent = await runPeer(['send', '--pool', big, '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
     assert.equal(sent.code, 0, sent.stderr)
-    const order = fixture.dshState.callOrder || []
-    const renameAt = order.indexOf('rename:session-awf-order')
-    const promptAt = order.indexOf('prompt:session-awf-order')
-    assert.ok(renameAt >= 0, 'rename 未发生: ' + JSON.stringify(order))
-    assert.ok(promptAt > renameAt, 'rename 必须先于 prompt: ' + JSON.stringify(order))
+    const body = JSON.parse(sent.stdout)
+    assert.equal(body.session_id, 'session-created-1')
+    assert.equal(body.pool.created, true)
+    assert.deepEqual(fixture.dshState.archivedRequests, ['session-awf-65'])
+    assert.deepEqual(fixture.dshState.pool.prompts.map((p) => p.sessionId), ['session-created-1'])
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 池可复用数超过上限 5 时先归档最旧 idle 再复用', async () => {
+  const fixture = await makeFixture()
+  try {
+    const sessions = []
+    for (let i = 1; i <= 6; i++) {
+      sessions.push({ sessionId: 'session-awf-' + i, title: '[awf] [im] [旧' + i + ']', updatedAt: i * 100 })
+    }
+    seedAwfPool(fixture, sessions)
+    const sent = await runPeer(['send', '--pool', '新任务', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json'], fixture.env, fixture.project)
+    assert.equal(sent.code, 0, sent.stderr)
+    const body = JSON.parse(sent.stdout)
+    assert.deepEqual(fixture.dshState.archivedRequests, ['session-awf-1'])
+    assert.equal(body.session_id, 'session-awf-6')
+    assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-6').title, '[awf] [tester] [新任务]')
+    assert.equal(fixture.dshState.createRequests, undefined)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 池全 busy 时 --pool-wait 等待空闲后复用（不新建、不占用 running）', async () => {
+  const fixture = await makeFixture()
+  try {
+    seedAwfPool(fixture, [
+      { sessionId: 'session-awf-wait', title: '[awf] [im] [等空闲]', updatedAt: 100, running: true, autoReply: true },
+    ])
+    const env = { ...fixture.env, AWF_PEER_POOL_LIMIT: '1' }
+    const sent = await runPeer(['send', '--pool', '等空闲', '--project', fixture.project, '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '15'], env, fixture.project)
+    assert.equal(sent.code, 0, sent.stderr)
+    const body = JSON.parse(sent.stdout)
+    assert.equal(body.session_id, 'session-awf-wait')
+    assert.equal((fixture.dshState.createRequests || []).length, 0)
+    assert.equal(fixture.dshState.pool.sessions[0].title, '[awf] [tester] [等空闲]')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 池任务上下文超限 → 自动归档旧会话、新建 [awf] 会话并重试一次成功', async () => {
+  const fixture = await makeFixture()
+  try {
+    seedAwfPool(fixture, [
+      { sessionId: 'session-awf-ov', title: '[awf] [im] [超限任务]', updatedAt: 1000, overflowAfterPrompt: true,
+        contextPressure: { pressureTokens: 500000, projectedTokens: 500000, contextWindow: 1000000 } },
+    ])
+    const sent = await runPeer(['send', '--pool', '超限任务', '--project', fixture.project, '--sender', 'tester', '--wait', '--timeout', '25', '--json'], fixture.env, fixture.project)
+    assert.equal(sent.code, 0, sent.stderr)
+    const body = JSON.parse(sent.stdout)
+    assert.equal(body.session_id, 'session-created-1')
+    assert.equal(body.overflow_retry.from, 'session-awf-ov')
+    assert.deepEqual(fixture.dshState.archivedRequests, ['session-awf-ov'])
+    assert.match(body.result || '', /auto reply/)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

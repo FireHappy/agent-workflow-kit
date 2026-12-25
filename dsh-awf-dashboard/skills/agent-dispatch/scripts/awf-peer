@@ -5,8 +5,8 @@
 OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消息。
 
   awf-peer list [--project DIR] [--client opencode|dsh|codex] [--json]
-  awf-peer pool [--project DIR] [--json]                # 查看项目级 [awf] 会话复用池
-  awf-peer send --pool "任务内容" [--project DIR] [--sender NAME] [--title "新标题"]
+  awf-peer pool [--project DIR] [--json]                # 查看项目级 [awf] 会话复用池（含 ctx%）
+  awf-peer send --pool "任务内容" [--project DIR] [--sender NAME] [--title "新标题"] [--pool-wait 秒]
   awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
   awf-peer send <client>:<session_id> "任务内容" [--title "新标题"]    # 复用会话时改名
   awf-peer send --worker <name> "任务内容" [--project DIR] [--wait]   # 按优先级选客户端绑定
@@ -17,10 +17,13 @@ OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消
 状态保存在 ~/.agents/.awf-peer/（可用 AWF_PEER_HOME 覆盖）。
 
 项目级 [awf] 会话复用池（DEV-253 / DEV-005）：`send --pool` 在「cwd=目标项目、
-标题以 [awf] 开头、已归入项目 DSH 工作区组、未归档」的 DSH 会话里自动挑一个 idle 的
-复用，改名 `[awf] [派发者] [任务短标题]` 后派发；running 的会话一律不占用。无 idle 时
-按 state/fallback 区分：busy（全忙）→ 等待，不得转 default-worker；ungrouped → blocked；
-no-worker（无可用 [awf] 会话）→ 才由 Manager 走 default-worker 兜底。不自动新建。
+标题以 [awf] 开头、已归入项目 DSH 工作区组」的 DSH 会话里自动挑一个 idle 的复用，
+改名 `[awf] [派发者] [任务短标题]` 后派发；running 的会话一律不占用。上下文占用
+达到回收线（默认 80%）或预计用量+任务包超安全余量的 idle 会先归档退役再新建；
+池超过上限（默认 5）时先归档过线/最旧的 idle；全 busy 但未归档池未满 5 时自动新建一个
+[awf] 会话并派发，已满 5 才等待空闲（--pool-wait）。pool_total = 目标项目下所有未归档的
+[awf] 会话（idle+running+claimed+ungrouped+skipped_self，只排除 archived）用于上限；
+reusable_total = idle+running+claimed 用于可调度候选；复用只从健康 idle 里选。
 """
 from __future__ import annotations
 
@@ -961,7 +964,14 @@ def dsh_list(project: str, limit: int) -> list:
             "_row": row,
         })
     sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
-    return sessions[:limit]
+    sessions = sessions[:limit]
+    settings = context_settings()
+    for item in sessions:
+        pressure = dsh_context_pressure(api, item["session_id"])
+        if pressure is not None:
+            item["context"] = context_state(pressure, settings)
+            item["ctx_percent"] = item["context"].get("percent")
+    return sessions
 
 
 def dsh_text(data: dict) -> str:
@@ -1057,6 +1067,101 @@ AWF_TITLE_PREFIX = "[awf]"
 POOL_SENDER_LIMIT = 20
 POOL_TASK_TITLE_LIMIT = 60
 DEFAULT_POOL_CLAIM_TTL = 120.0
+DEFAULT_POOL_LIMIT = 5
+DEFAULT_CONTEXT_WARN_PERCENT = 70.0
+DEFAULT_CONTEXT_RECLAIM_PERCENT = 80.0
+DEFAULT_CONTEXT_SAFETY_MARGIN_PERCENT = 15.0
+DEFAULT_POOL_WAIT_SECONDS = 300
+
+
+def _positive_float(value, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def context_settings() -> dict:
+    """上下文阈值与池上限：环境变量 > $AWF_PEER_HOME/config.json > 默认值。"""
+    config = load_config()
+    return {
+        "warn_percent": _positive_float(
+            os.environ.get("AWF_PEER_CONTEXT_WARN") or config.get("contextWarnPercent"),
+            DEFAULT_CONTEXT_WARN_PERCENT,
+        ),
+        "reclaim_percent": _positive_float(
+            os.environ.get("AWF_PEER_CONTEXT_RECLAIM") or config.get("contextReclaimPercent"),
+            DEFAULT_CONTEXT_RECLAIM_PERCENT,
+        ),
+        "safety_margin_percent": _positive_float(
+            os.environ.get("AWF_PEER_CONTEXT_SAFETY_MARGIN") or config.get("contextSafetyMarginPercent"),
+            DEFAULT_CONTEXT_SAFETY_MARGIN_PERCENT,
+        ),
+        "pool_limit": int(_positive_float(
+            os.environ.get("AWF_PEER_POOL_LIMIT") or config.get("poolLimit"),
+            float(DEFAULT_POOL_LIMIT),
+        )),
+    }
+
+
+def estimate_message_tokens(text) -> int:
+    """保守估算任务包 token：CJK 约 1 字 1 token，其余 4 字符 1 token。"""
+    value = str(text or "")
+    if not value:
+        return 0
+    cjk = 0
+    for char in value:
+        code = ord(char)
+        if 0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF:
+            cjk += 1
+    return cjk + (len(value) - cjk + 3) // 4
+
+
+def dsh_context_pressure(api: "DshApi", session_id: str):
+    """读 DSH 会话的 contextPressure 投影（session/list 摘要里没有它）。"""
+    try:
+        value = api.rpc("session/projections", {"request": {"sessionId": session_id}}, timeout=30)
+    except PeerError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    values = value.get("values") if isinstance(value.get("values"), dict) else value
+    pressure = values.get("contextPressure") if isinstance(values, dict) else None
+    return pressure if isinstance(pressure, dict) else None
+
+
+def context_state(pressure, settings: dict, message: str = "") -> dict:
+    """把 contextPressure 归类为 ok / warn / reclaim。
+
+    reclaim：percent >= 回收线，或 预计用量 + 任务包估算 >= 窗口 × (1 - 安全余量%)。
+    """
+    window = int(pressure.get("contextWindow") or 0)
+    pressure_tokens = int(pressure.get("pressureTokens") or 0)
+    projected = int(pressure.get("projectedTokens") or pressure_tokens or 0)
+    percent = round(pressure_tokens * 100.0 / window, 1) if window else None
+    task_tokens = estimate_message_tokens(message) if message else 0
+    projected_total = projected + task_tokens
+    over_margin = bool(window) and projected_total >= window * (1.0 - settings["safety_margin_percent"] / 100.0)
+    warn = percent is not None and percent >= settings["warn_percent"]
+    reclaim = (percent is not None and percent >= settings["reclaim_percent"]) or over_margin
+    state = "reclaim" if reclaim else ("warn" if warn else "ok")
+    return {
+        "pressureTokens": pressure_tokens,
+        "projectedTokens": projected,
+        "contextWindow": window,
+        "percent": percent,
+        "taskTokens": task_tokens,
+        "state": state,
+    }
+
+
+def context_percent_label(context) -> str:
+    if not isinstance(context, dict) or context.get("percent") is None:
+        return "-"
+    state = context.get("state")
+    suffix = "!!" if state == "reclaim" else ("!" if state == "warn" else "")
+    return "%.0f%%%s" % (float(context["percent"]), suffix)
 POOL_SENDER_RE = re.compile(r"(?m)^\s*(?:[-*]\s*)?派发者\s*[：:]\s*(.+?)\s*$")
 
 
@@ -1242,17 +1347,20 @@ def dsh_archived_session_ids() -> set:
     return {str(item) for item in archived if item}
 
 
-def dsh_pool_snapshot(api: DshApi, project: str) -> dict:
+def dsh_pool_snapshot(api: DshApi, project: str, message: str = "") -> dict:
     """项目级 [awf] 会话池快照：idle / running / claimed / ungrouped / skipped_self。
 
     只查询（workspace/create 幂等取项目工作区），不翻译任何会话、不占 running、
     不新建；候选为空时不碰工作区。返回 available / fallback 供调用方决策。
+    message 是待派发任务包文本，用于 context_state 的「任务包预估 + 安全余量」回收判定。
     """
     rows = api.sessions()
+    settings = context_settings()
     snapshot = {
         "ok": True,
         "project": project,
         "pool_total": 0,
+        "reusable_total": 0,
         "workspace_id": "",
         "workspace_session_count": 0,
         "idle": [],
@@ -1262,8 +1370,13 @@ def dsh_pool_snapshot(api: DshApi, project: str) -> dict:
         "archived": [],
         "skipped_self": [],
         "available": False,
-        "state": "",
-        "fallback": None,
+        "fallback": "wait",
+        "limit": settings["pool_limit"],
+        "thresholds": {
+            "warn": settings["warn_percent"],
+            "reclaim": settings["reclaim_percent"],
+            "safety_margin": settings["safety_margin_percent"],
+        },
     }
     pool_rows = []
     for row in rows:
@@ -1276,7 +1389,6 @@ def dsh_pool_snapshot(api: DshApi, project: str) -> dict:
         pool_rows.append(row)
     snapshot["pool_total"] = len(pool_rows)
     if not pool_rows:
-        snapshot["state"], snapshot["fallback"] = pool_selection_state(snapshot)
         return snapshot
 
     value = api.rpc("workspace/create", {"request": {"path": project}}, timeout=30)
@@ -1319,59 +1431,38 @@ def dsh_pool_snapshot(api: DshApi, project: str) -> dict:
         save_pool_claims(claims)
     for bucket in ("idle", "running", "claimed", "ungrouped", "archived", "skipped_self"):
         snapshot[bucket].sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    snapshot["reusable_total"] = (
+        len(snapshot["idle"]) + len(snapshot["running"]) + len(snapshot["claimed"])
+    )
+    # 上限 5 的 pool_total = 所有未归档 [awf] 会话（含 ungrouped / skipped_self，只排除 archived）
+    snapshot["pool_total"] = len(pool_rows) - len(snapshot["archived"])
     snapshot["available"] = bool(snapshot["idle"])
-    snapshot["state"], snapshot["fallback"] = pool_selection_state(snapshot)
+    for entry in snapshot["idle"]:
+        pressure = dsh_context_pressure(api, entry["session_id"])
+        if pressure is not None:
+            entry["context"] = context_state(pressure, settings, message)
     return snapshot
-
-
-def pool_selection_state(snapshot: dict) -> tuple:
-    """池选择结论：(state, fallback)。
-
-    - idle         → 有可复用会话，正常 --pool 复用（fallback=None）。
-    - busy         → 有 [awf] 会话但 running / claimed 全忙 → **等待**（fallback="wait"），
-                     不得因 busy 转 default-worker（default-worker 只在没有专属 Worker 时用）。
-    - ungrouped    → 有 [awf] 会话但都不在项目 DSH 工作区（当前 DSH 无 attach RPC）
-                     → 阻断（fallback="blocked"），不是「没有 Worker」。
-    - no-worker    → 没有任何可用的 [awf] 专属 Worker（池为空或只剩已归档/self）
-                     → Manager 才可走 default-worker 兜底（fallback="default-worker"）。
-    """
-    if snapshot.get("idle"):
-        return "idle", None
-    if snapshot.get("running") or snapshot.get("claimed"):
-        return "busy", "wait"
-    if snapshot.get("ungrouped"):
-        return "ungrouped", "blocked"
-    return "no-worker", "default-worker"
 
 
 def pool_no_idle_message(snapshot: dict) -> str:
     project = snapshot.get("project") or ""
-    state = snapshot.get("state") or "no-worker"
-    counts = "池 %d 个：idle %d / running %d / claimed %d / 未归组 %d / 已归档 %d" % (
-        snapshot.get("pool_total") or 0,
-        len(snapshot.get("idle") or []),
-        len(snapshot.get("running") or []),
-        len(snapshot.get("claimed") or []),
-        len(snapshot.get("ungrouped") or []),
-        len(snapshot.get("archived") or []),
-    )
-    if state == "busy":
-        parts = [
-            f"项目 {project} 的 [awf] 会话池全部繁忙（{counts}）。",
-            "等待其空闲：排队等待通知，或用 `awf-peer pool --project ...` 轮询 / 对已有任务 `awf-peer wait`。",
-            "**不得因 busy 转 default-worker**（default-worker 只在目标项目没有任何专属 Worker、需求与现有 Worker 无关时才用）；不占用 running 会话、不自动新建。",
-        ]
-    elif state == "ungrouped":
-        parts = [
-            f"项目 {project} 的 [awf] 会话都不在项目 DSH 工作区（{counts}）。",
-            "当前 DSH 没有把已有会话 attach 进工作区的 RPC；这不属于「没有 Worker」，**不要转 default-worker**。",
-            "重启 DSH 时 bootstrap 会按 cwd 把这类会话归进项目工作区，之后可复用；或由用户在 DSH 里处理。",
-        ]
-    else:
-        parts = [
-            f"项目 {project} 没有可用的 [awf] 专属 Worker 会话（{counts}）。",
-            "目标项目没有任何专属 Worker 时，Manager 才可走 default-worker 兜底（reason: no-worker / unrelated）；awf-peer 不占用 running 会话、不自动新建。",
-        ]
+    if not snapshot.get("pool_total"):
+        return (
+            f"项目 {project} 没有 [awf] 会话池（cwd=该项目、标题以 [awf] 开头的 DSH 会话 0 个）。"
+            "awf-peer 不占用 running 会话；全 busy 且可用池未满上限时可新建 [awf] 会话，满 5 才等待空闲；idle 超过回收线时先归档再新建。"
+        )
+    parts = [
+        "项目 %s 没有可用的 [awf] 空闲会话（未归档池 %d 个：idle %d / running %d / claimed %d / 未归组 %d；已归档 %d）。"
+        % (
+            project,
+            snapshot.get("pool_total") or 0,
+            len(snapshot.get("idle") or []),
+            len(snapshot.get("running") or []),
+            len(snapshot.get("claimed") or []),
+            len(snapshot.get("ungrouped") or []),
+            len(snapshot.get("archived") or []),
+        )
+    ]
     candidates = (snapshot.get("running") or []) + (snapshot.get("claimed") or []) + (snapshot.get("ungrouped") or [])
     if candidates:
         parts.append("候选（占用中或未归组，不可复用）：")
@@ -1386,13 +1477,17 @@ def pool_no_idle_message(snapshot: dict) -> str:
             parts.append("- %s [archived] %s" % (
                 item.get("session_id"), short_text(item.get("title"), 60),
             ))
+    parts.append("awf-peer 不占用 running 会话；全 busy 且可用池未满上限时可新建 [awf] 会话，满 5 才等待空闲；idle 超过回收线时先归档再新建。")
     return "\n".join(parts)
+
 
 def print_pool(snapshot: dict) -> None:
     print(f"project: {snapshot.get('project')}")
     print(f"workspace: {snapshot.get('workspace_id') or '（无）'}")
-    print("pool: %d  (idle %d / running %d / claimed %d / ungrouped %d / archived %d / skipped-self %d)" % (
+    print("pool: %d / %d  (reusable %d; idle %d / running %d / claimed %d / ungrouped %d / archived %d / skipped-self %d)" % (
         snapshot.get("pool_total") or 0,
+        snapshot.get("limit") or 0,
+        snapshot.get("reusable_total") or 0,
         len(snapshot.get("idle") or []),
         len(snapshot.get("running") or []),
         len(snapshot.get("claimed") or []),
@@ -1414,14 +1509,93 @@ def print_pool(snapshot: dict) -> None:
             continue
         print(f"[{bucket}] {label}：")
         for item in items:
-            print("  %s  %s  %s" % (
+            print("  %s  %s  ctx %s  %s" % (
                 item.get("session_id"), iso_time(item.get("updated_at")),
+                context_percent_label(item.get("context")),
                 short_text(item.get("title"), 70),
             ))
     if snapshot.get("idle"):
         print("reusable: " + str(snapshot["idle"][0].get("session_id")))
     else:
         print(pool_no_idle_message(snapshot))
+
+
+def pool_busy_message(snapshot: dict, settings: dict) -> str:
+    limit = int(settings["pool_limit"])
+    total = int(snapshot.get("pool_total") or 0)
+    if total >= limit:
+        tail = (
+            "\n等待超时：池已满（%d / 上限 %d）且当前没有空闲 [awf] 会话。稍后重试，或加大 --pool-wait（--wait 时默认取 --timeout）。"
+            % (total, limit)
+        )
+        if (snapshot.get("ungrouped") and not snapshot.get("running")
+                and not snapshot.get("claimed") and not snapshot.get("idle")):
+            tail += (
+                "\nblocked: 池已满（%d / 上限 %d）且剩余 %d 个会话未归组（ungrouped）不可复用；"
+                "把它们加入项目 DSH 工作区后再试。" % (total, limit, len(snapshot.get("ungrouped") or []))
+            )
+    else:
+        tail = (
+            "\n等待超时：当前没有空闲 [awf] 会话（可复用 %d / 上限 %d）；池未满时应已新建，若仍无空闲请重试或加大 --pool-wait。"
+            % (total, limit)
+        )
+    return pool_no_idle_message(snapshot) + tail
+
+
+def pool_archive_session(api: "DshApi", session_id: str) -> None:
+    api.rpc("workspace/archiveSession", {"request": {"sessionId": session_id}}, timeout=60)
+
+
+def pool_trim_over_limit(api: "DshApi", project: str, snapshot: dict, settings: dict) -> list:
+    """池超过上限：先归档过回收线的 idle，再按最旧归档 idle，直到回到上限。"""
+    archived = []
+    limit = int(settings["pool_limit"])
+    total = int(snapshot.get("pool_total") or 0)
+    idle = list(snapshot.get("idle") or [])
+    idle.sort(key=lambda entry: (
+        0 if (entry.get("context") or {}).get("state") == "reclaim" else 1,
+        entry.get("updated_at") or 0,
+    ))
+    for entry in idle:
+        if total <= limit:
+            break
+        pool_archive_session(api, entry["session_id"])
+        archived.append(entry["session_id"])
+        total -= 1
+    return archived
+
+
+def pool_pick_idle(snapshot: dict):
+    """→ (chosen, reclaim_idle)。健康 = 未到回收线；回收线以上的 idle 应归档。"""
+    idle = list(snapshot.get("idle") or [])
+    healthy = [entry for entry in idle if (entry.get("context") or {}).get("state") != "reclaim"]
+    healthy.sort(key=lambda entry: (
+        0 if (entry.get("context") or {}).get("state") == "ok" else 1,
+        -(entry.get("updated_at") or 0),
+    ))
+    reclaim = [entry for entry in idle if (entry.get("context") or {}).get("state") == "reclaim"]
+    return (healthy[0] if healthy else None), reclaim
+
+
+def pool_create_session(api: "DshApi", project: str, snapshot: dict, title: str) -> str:
+    """在项目 DSH 工作区里新建一个 [awf] 会话（新建后刷新本进程会话缓存）。"""
+    workspace_id = str(snapshot.get("workspace_id") or "")
+    if not workspace_id:
+        value = api.rpc("workspace/create", {"request": {"path": project}}, timeout=30)
+        workspace = value.get("workspace") if isinstance(value, dict) else None
+        if not isinstance(workspace, dict):
+            raise PeerError("DSH workspace/create 未返回工作区，无法为池新建会话")
+        workspace_id = str(workspace.get("workspaceId") or "")
+    value = api.rpc("session/create", {"request": {"workspaceId": workspace_id}}, timeout=60)
+    new_session_id = str(value.get("sessionId") or "") if isinstance(value, dict) else ""
+    if not new_session_id:
+        raise PeerError("DSH session/create 未返回 sessionId：%r" % (value,))
+    if title:
+        api.rename(new_session_id, title)
+    global _DSH_CACHE
+    _DSH_CACHE = None
+    dsh_connect()
+    return new_session_id
 
 
 def dsh_send(task: dict, message: str) -> None:
@@ -1472,6 +1646,41 @@ def dsh_send(task: dict, message: str) -> None:
             "updated_at": row.get("updatedAt") or 0,
         },
     })
+
+
+CONTEXT_OVERFLOW_MARKERS = (
+    "context_window_exceeded",
+    "context length exceeded",
+    "context_length_exceeded",
+    "exceeds the context limit",
+    "maximum context length",
+    "context window exceeded",
+)
+
+
+def dsh_overflow_since(api: "DshApi", session_id: str, through_seq, since_seq) -> bool:
+    """这一轮里是否出现上下文超限错误（turn/end error 或 assistant/attempt finish error）。"""
+    if not isinstance(through_seq, int):
+        return False
+    try:
+        records = api.page(session_id, through_seq, 60)
+    except PeerError:
+        return False
+    for record in records:
+        event = record.get("event") if isinstance(record, dict) else None
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") not in ("turn/end", "assistant/attempt", "error", "turn/error"):
+            continue
+        seq = record.get("seq")
+        if not isinstance(seq, int):
+            seq = event.get("seq")
+        if isinstance(seq, int) and isinstance(since_seq, int) and seq <= since_seq:
+            continue
+        blob = json.dumps(event, ensure_ascii=False).lower()
+        if any(marker in blob for marker in CONTEXT_OVERFLOW_MARKERS):
+            return True
+    return False
 
 
 def dsh_wait(task: dict, deadline: float) -> tuple:
@@ -1531,6 +1740,8 @@ def dsh_wait(task: dict, deadline: float) -> tuple:
                         return "done", assistants[-1]
                 if not running and isinstance(seq, int) and seq > baseline_seq and prompt_index >= 0:
                     empty_done_polls += 1
+                    if empty_done_polls >= 2 and dsh_overflow_since(api, sid, seq, baseline_seq):
+                        return "overflow", "DSH 回合因上下文超限失败（CONTEXT_WINDOW_EXCEEDED）"
                     if empty_done_polls >= 5:
                         return "error", "DSH 回合结束但未读到 assistant 输出"
                 else:
@@ -1846,21 +2057,62 @@ def refresh_task(task: dict) -> dict:
     return task
 
 
+def retry_pool_overflow(task: dict) -> str:
+    """池任务上下文超限：归档旧会话 → 新建 [awf] 会话 → 改名 → 重发（只做一次）。"""
+    project = str(task.get("project") or "")
+    old_sid = str(task.get("session_id") or "")
+    pool = task.get("pool") if isinstance(task.get("pool"), dict) else {}
+    title = str(task.get("title") or pool.get("title") or "")
+    message = str(task.get("message") or "")
+    if not (project and old_sid and message):
+        raise PeerError("上下文超限重试缺少项目/会话/任务内容")
+    with pool_lock(project):
+        api, _rows = dsh_connect()
+        pool_archive_session(api, old_sid)
+        remove_pool_claim(old_sid)
+        snapshot = dsh_pool_snapshot(api, project)
+        new_sid = pool_create_session(api, project, snapshot, title)
+        task["session_id"] = new_sid
+        if title:
+            task["title"] = title
+        task["overflow_retry"] = {"from": old_sid, "to": new_sid, "at": now_ms()}
+        task.pop("error", None)
+        task["status"] = "starting"
+        dsh_send(task, message)
+        record_pool_claim(new_sid, task["task_id"], str(pool.get("sender") or ""), title)
+        save_task(task)
+        return new_sid
+
+
 def _wait_task_inner(task: dict, timeout: int) -> tuple:
     deadline = time.time() + max(0, timeout)
     if task.get("client") == "dsh":
-        status, detail = dsh_wait(task, deadline)
-        if status == "done":
+        while True:
+            status, detail = dsh_wait(task, deadline)
+            if status == "done":
+                save_task(task)
+                return "done", task.get("result") or detail
+            if status == "timeout":
+                task["status"] = "timeout"
+                save_task(task)
+                return "timeout", detail
+            if status == "overflow" and isinstance(task.get("pool"), dict) and not task.get("overflow_retry"):
+                try:
+                    retry_pool_overflow(task)
+                except PeerError as error:
+                    detail = "上下文超限自动归档重建失败：%s" % error
+                    task["status"] = "error"
+                    task["error"] = detail
+                    save_task(task)
+                    return "error", detail
+                deadline = time.time() + max(0, timeout)
+                continue
+            if status == "overflow":
+                detail = detail + "；已重试过一次，不再重试"
+            task["status"] = "error"
+            task["error"] = detail
             save_task(task)
-            return "done", task.get("result") or detail
-        if status == "timeout":
-            task["status"] = "timeout"
-            save_task(task)
-            return "timeout", detail
-        task["status"] = "error"
-        task["error"] = detail
-        save_task(task)
-        return "error", detail
+            return "error", detail
     while True:
         refresh_task(task)
         if task.get("status") == "done":
@@ -1986,12 +2238,13 @@ def print_sessions(sessions: list, json_mode: bool) -> None:
     if not sessions:
         print("（没有找到会话）")
         return
-    print("%-9s %-40s %-8s %-19s %s" % ("CLIENT", "SESSION", "STATUS", "UPDATED", "TITLE"))
+    print("%-9s %-40s %-8s %-6s %-19s %s" % ("CLIENT", "SESSION", "STATUS", "CTX", "UPDATED", "TITLE"))
     for item in sessions:
-        print("%-9s %-40s %-8s %-19s %s" % (
+        print("%-9s %-40s %-8s %-6s %-19s %s" % (
             item["client"],
             item["session_id"],
             item.get("status") or "unknown",
+            context_percent_label(item.get("context")),
             iso_time(item.get("updated_at")),
             short_text(item.get("title"), 70),
         ))
@@ -2121,6 +2374,100 @@ def cmd_send(args) -> int:
         message = sys.stdin.read().strip()
     if not message:
         raise PeerError("任务内容不能为空（传文本，或用 `-` 从 stdin 读取）")
+    if args.pool:
+        # 池选取 → 阈值判定 / 回收 / 新建 → 改名 → 派发 → 占用标记全程串行，
+        # 避免并发派发挑中同一个 idle 会话。
+        pool_sender = resolve_pool_sender(message, args.sender)
+        pool_title = resolve_pool_title(args.title, pool_sender, message)
+        settings = context_settings()
+        if args.pool_wait is not None:
+            wait_seconds = max(0, int(args.pool_wait))
+        elif args.wait:
+            wait_seconds = max(0, int(args.timeout))
+        else:
+            try:
+                wait_seconds = max(0, int(os.environ.get("AWF_PEER_POOL_WAIT", str(DEFAULT_POOL_WAIT_SECONDS))))
+            except ValueError:
+                wait_seconds = DEFAULT_POOL_WAIT_SECONDS
+        deadline = time.time() + wait_seconds
+        archived_ids = []
+        reported_wait = False
+        task = None
+        chosen = None
+        while True:
+            with pool_lock(project):
+                api, _ = dsh_connect()
+                snapshot = dsh_pool_snapshot(api, project, message)
+                trimmed = pool_trim_over_limit(api, project, snapshot, settings)
+                if trimmed:
+                    archived_ids.extend(trimmed)
+                    snapshot = dsh_pool_snapshot(api, project, message)
+                # 有健康 idle 时不会归档 reclaim 的 idle：只有没选到可选 idle 时才回收它们
+                chosen, reclaim = pool_pick_idle(snapshot)
+                reclaimed = False
+                if chosen is None and reclaim:
+                    for entry in reclaim:
+                        pool_archive_session(api, entry["session_id"])
+                        archived_ids.append(str(entry.get("session_id") or ""))
+                    reclaimed = True
+                    snapshot = dsh_pool_snapshot(api, project, message)
+                    chosen, _ = pool_pick_idle(snapshot)
+                # 池未满（未归档 [awf] 总数 < 上限 5）：全忙/无空闲也可新建 [awf] 会话；满 5 才等待
+                if chosen is None and int(snapshot.get("pool_total") or 0) < int(settings["pool_limit"]):
+                    new_session_id = pool_create_session(api, project, snapshot, pool_title)
+                    snapshot = dsh_pool_snapshot(api, project, message)
+                    chosen = {"session_id": new_session_id, "title": pool_title, "created": True, "context": {}}
+                if chosen is not None:
+                    session_id = str(chosen["session_id"])
+                    client = "dsh"
+                    task = dispatch(client, session_id, project, message, pool_title)
+                    claim_mode = "running"
+                    try:
+                        fresh_rows = api.sessions()
+                        running_now = any(
+                            isinstance(row, dict) and str(row.get("sessionId")) == session_id and row.get("running")
+                            for row in fresh_rows
+                        )
+                    except PeerError:
+                        running_now = False
+                    if running_now:
+                        remove_pool_claim(session_id)
+                    else:
+                        # DSH 的 running 还没来得及翻转：本地 claim 兜底，防止下一次选池重复占用
+                        record_pool_claim(session_id, task["task_id"], pool_sender, pool_title)
+                        claim_mode = "local"
+                    task["pool"] = {
+                        "sender": pool_sender,
+                        "title": pool_title,
+                        "previous_title": chosen.get("title") or "",
+                        "workspace_id": snapshot.get("workspace_id") or "",
+                        "pool_total": snapshot.get("pool_total") or 0,
+                        "idle_before": [str(item.get("session_id")) for item in snapshot.get("idle") or []],
+                        "claim": claim_mode,
+                        "created": bool(chosen.get("created")),
+                        "archived": archived_ids,
+                    }
+                    save_task(task)
+                    break
+            if time.time() >= deadline:
+                busy = pool_busy_message(snapshot, settings)
+                reason = "no-idle"
+                if (int(snapshot.get("pool_total") or 0) >= int(settings["pool_limit"])
+                        and snapshot.get("ungrouped") and not snapshot.get("running")
+                        and not snapshot.get("claimed") and not snapshot.get("idle")):
+                    reason = "ungrouped"
+                if args.json:
+                    print(json.dumps({
+                        "ok": False, "reason": reason, "project": project,
+                        "message": busy, "pool": snapshot,
+                    }, ensure_ascii=False, indent=2))
+                raise PeerError(busy)
+            if not reported_wait:
+                print("awf-peer: 没有空闲 [awf] 会话（池已满），等待空闲（最多 %ds）…" % wait_seconds, file=sys.stderr)
+                reported_wait = True
+            time.sleep(2.0)
+    else:
+        task = dispatch(client, session_id, project, message, args.title)
     reply_target = None
     if not args.no_reply:
         try:
@@ -2131,52 +2478,6 @@ def cmd_send(args) -> int:
                 reply_target = detect_caller_session()
         except PeerError as error:
             raise PeerError(f"回传目标无效：{error}")
-    if args.pool:
-        # 池选取 → 改名 → 派发 → 占用标记全程串行，避免并发派发挑中同一个 idle 会话
-        pool_sender = resolve_pool_sender(message, args.sender)
-        pool_title = resolve_pool_title(args.title, pool_sender, message)
-        with pool_lock(project):
-            api, _ = dsh_connect()
-            snapshot = dsh_pool_snapshot(api, project)
-            if not snapshot.get("idle"):
-                no_idle = pool_no_idle_message(snapshot)
-                if args.json:
-                    print(json.dumps({
-                        "ok": False, "reason": snapshot.get("state") or "no-idle", "project": project,
-                        "message": no_idle, "pool": snapshot,
-                    }, ensure_ascii=False, indent=2))
-                raise PeerError(no_idle)
-            chosen = snapshot["idle"][0]
-            session_id = str(chosen["session_id"])
-            client = "dsh"
-            task = dispatch(client, session_id, project, message, pool_title)
-            claim_mode = "running"
-            try:
-                fresh_rows = api.sessions()
-                running_now = any(
-                    isinstance(row, dict) and str(row.get("sessionId")) == session_id and row.get("running")
-                    for row in fresh_rows
-                )
-            except PeerError:
-                running_now = False
-            if running_now:
-                remove_pool_claim(session_id)
-            else:
-                # DSH 的 running 还没来得及翻转：本地 claim 兜底，防止下一次选池重复占用
-                record_pool_claim(session_id, task["task_id"], pool_sender, pool_title)
-                claim_mode = "local"
-            task["pool"] = {
-                "sender": pool_sender,
-                "title": pool_title,
-                "previous_title": chosen.get("title") or "",
-                "workspace_id": snapshot.get("workspace_id") or "",
-                "pool_total": snapshot.get("pool_total") or 0,
-                "idle_before": [str(item.get("session_id")) for item in snapshot.get("idle") or []],
-                "claim": claim_mode,
-            }
-            save_task(task)
-    else:
-        task = dispatch(client, session_id, project, message, args.title)
     if selected:
         task["worker"] = args.worker
         task["selected_by"] = selected.get("selected_by")
@@ -2208,11 +2509,12 @@ def cmd_send(args) -> int:
         print(f"target: {client}:{session_id}")
         print(f"status: {task.get('status')}")
         if task.get("pool"):
-            print(f"pool: reused {session_id}  sender: {task['pool'].get('sender')}  title: {task['pool'].get('title')}")
+            verb = "created" if task['pool'].get('created') else "reused"
+            print(f"pool: {verb} {session_id}  sender: {task['pool'].get('sender')}  title: {task['pool'].get('title')}")
         if task.get("reply"):
             print(f"reply-to: {task['reply']['client']}:{task['reply']['session_id']}")
         print(f"wait: awf-peer wait {task['task_id']} --timeout {args.timeout}")
-    if task.get("reply"):
+    if task.get("reply") or (args.pool and not args.wait):
         spawn_reply_watcher(task["task_id"])
     return 0
 
@@ -2295,6 +2597,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("target", nargs="?", help="<client>:<session_id>；用 --worker / --pool 时省略")
     p_send.add_argument("--worker", help="按会话标题/session id 匹配 Worker，并按客户端优先级选择空闲会话")
     p_send.add_argument("--pool", action="store_true", help="复用项目级 [awf] 空闲会话（cwd=项目、标题 [awf] 开头、已在项目 DSH 工作区）")
+    p_send.add_argument("--pool-wait", type=int, default=None, help="--pool 无空闲会话时等待空闲的秒数（默认 300；--wait 时默认取 --timeout；0=不等待）")
     p_send.add_argument("--sender", help="--pool 改名用的派发者（默认：票据「派发者：」行，否则当前目录名）")
     p_send.add_argument("message", nargs="*", help="任务内容；传 - 从 stdin 读取")
     p_send.add_argument("--project", help="项目目录（默认当前目录/git 根）")
