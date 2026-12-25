@@ -57,6 +57,8 @@ metrics: trigger_rate, adherence_rate, finding_rate, escaped_defect_rate, user_r
 ~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>   # 复核者独立重跑，不要只看实现者自述
 ```
 
+**复核者由实现 Worker 自己发起并指定（Manager 不指派）**：实现 Worker 发起独立复核子 agent / 会话（非实现者、只读、独立重跑验证）作为复核者；Manager 不指派复核者、只验收复核回执，仅在 Worker 请求或跨任务对照时协调交叉复核。复核记录必须写明**复核者（子 agent 名称 / 会话 ID）**与所审 `评审基线` SHA。
+
 **评审冻结快照（必查）**：任务块必须有 `| 评审基线 | <SHA> |`；`awf check` 会拦截缺基线、非 HEAD 祖先、工作区 dirty、基线后非账本改动。复核者只读该 SHA，不读工作区：
 
 ```sh
@@ -107,6 +109,8 @@ git -C <worktree> show <基线>:<path>          # 只看冻结内容
 
 ## Step 3：结论
 
+复核记录（任务 `### 复核结论` 或 `memory/cache/review_*.md`）**必须写明**：**复核者**（独立复核子 agent 名称 / 会话 ID，由实现 Worker 指定、非实现者）· **评审基线** SHA（复审 delta 写旧 → 新 SHA + 新基线）· verdict · 独立重跑的命令与输出摘要。不得只写「已复核」。
+
 必须二选一：
 
 **通过**：说明已检查范围，列出剩余风险（如有），然后在来源任务记录 review 结论，并按「收工三步」记一条 `awf log <ID> --type review` 后回读末行（改正文必配 log，见 `skills/dev/SKILL.md`）。
@@ -130,6 +134,7 @@ review 本身不替代来源任务的归档与提交动作。
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
 - [ ] 只读 `评审基线` SHA 复核；复审看 old→new delta 并重跑验证；结论写明基线 SHA
+- [ ] 复核记录写明复核者（独立复核子 agent 名称 / 会话 ID，由实现 Worker 指定、非实现者）与评审基线 SHA；复审 delta 写旧 → 新 SHA；Manager 不指派复核者、只验收
 - [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 本地 commit（禁 push）
 
 ## 禁止事项

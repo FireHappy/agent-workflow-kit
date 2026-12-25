@@ -196,8 +196,9 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 2. **worktree + 任务分支**：基线用目标项目最新主分支（kit 是 `dev`，多数项目 `main`，不要硬编码）；分支 `feat/<任务ID>-<slug>`（缺陷可 `fix/<任务ID>-<slug>`），路径 `<repo>.worktrees/<任务ID>` 或项目约定目录。Worker 自己执行例如 `git -C <repo> worktree add ../<repo>.worktrees/<任务ID> -b feat/<任务ID>-<slug> <主分支>`；分支已存在不加 `-b`。
 3. **会话 cwd 不变**：Worker 会话 cwd 保持目标项目主目录，**不要把 worktree 注册成新项目 / 新工作区**（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 绝对路径，Worker 在 worktree 内操作（`cd <worktree> && ...` / `git -C <worktree> ...`）。
 4. **在 worktree 内完成**：实现、check / smoke / test、独立复核都在 worktree 内做；只本地 commit 到任务分支，不 push。
-5. **验证 + 独立复核 PASS 后自动合入**（无需再等老板 / Manager 确认）：先确认主分支没有别的会话正在并行改指针 → 同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支。
-6. **例外**：纯查询 / 只读任务不建 worktree，也不建任务分支。
+5. **复核者由实现 Worker 自己指定（Manager 不指派）**：Worker 自己发起并指定一个独立复核子 agent / 会话（非实现者、只读、独立重跑验证）；Manager 只验收 Worker 的复核回执，不指派复核者，仅在 Worker 请求或跨任务对照时协调交叉复核。复核记录（任务 `### 复核结论` 或 `memory/cache/review_*.md`）必须写明 **复核者（sub agent 名称 / 会话 ID）** 与所审 `评审基线` SHA（复审 delta 写旧 → 新 SHA）。
+6. **验证 + 独立复核 PASS 后自动合入**（无需再等老板 / Manager 确认）：先确认主分支没有别的会话正在并行改指针 → 同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支。
+7. **例外**：纯查询 / 只读任务不建 worktree，也不建任务分支。
 
 ### 派发任务包模板
 
@@ -208,9 +209,11 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 【任务】<一句话目标 + 背景/票据>
 【修改范围】<只列文件/目录，写明禁止触碰的共享写点>
 【验收】<可复跑的命令或可核对的产物；awf verify、check/smoke/test>
-【回报】目标项目任务 ID · 账本状态 · worktree 路径与分支名 · commit · 验证命令与输出摘要 · 未验证点
-【边界】只在 worktree 内写；cwd 保持目标项目主目录，不注册新工作区；只本地 commit，不 push；验证 + 独立复核 PASS 后自动合入主分支并清理，无需老板 / Manager 再次确认
+【回报】目标项目任务 ID · 账本状态 · worktree 路径与分支名 · commit · 验证命令与输出摘要 · 复核者（子 agent 名称 / 会话 ID）+ 评审基线 SHA · 未验证点
+【边界】只在 worktree 内写；cwd 保持目标项目主目录，不注册新工作区；只本地 commit，不 push；复核者由 Worker 自己指定独立复核子 agent（Manager 不指派、只验收）；验证 + 独立复核 PASS 后自动合入主分支并清理，无需老板 / Manager 再次确认
 ```
+
+> 复核不归 Manager 指派：Manager 只有在 Worker 主动请求或需要跨任务对照时才协调交叉复核；验收时核对复核记录里的复核者与 baseline SHA。
 
 > 纯查询 / 只读任务不建 worktree：模板去掉 worktree / 分支与边界行，回报仍要结论与证据。
 

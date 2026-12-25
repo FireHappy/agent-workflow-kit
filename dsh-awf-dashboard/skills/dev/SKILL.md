@@ -104,7 +104,7 @@ metrics: trigger_rate, adherence_rate, rework_rate, verification_rate, user_remi
 ### 0.1b 评审冻结快照（进入 review 前强制）
 
 - 进入 `review` 前**必须 commit** 到任务分支（WIP commit 可），并 `awf review-baseline <ID>` 记录 `评审基线` = 冻结 SHA（`awf check` 校验：有基线、是 HEAD 祖先、工作区干净、基线后仅 `agent-workflow/` 账本改动）；随后 commit 这次账本改动。
-- reviewer **只读该 SHA**（`git show <sha>:<path>` / `git diff <sha>~1 <sha>`），不读工作区；复核结论写明所审基线。
+- reviewer **只读该 SHA**（`git show <sha>:<path>` / `git diff <sha>~1 <sha>`），不读工作区；复核结论写明所审基线。**复核者由实现 Worker 自己发起并指定**为独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核。复核记录写明 **复核者（子 agent 名称 / 会话 ID）** 与 `评审基线` SHA。
 - 修复 commit 后重记新基线，复审只看 `git diff <旧基线>..<新基线> -- . ':!agent-workflow'` 的 old→new delta 并重跑验证。
 - 细则见 `agent-workflow-scaffold/references/workflow-contract.md`「评审冻结快照」。
 
@@ -214,9 +214,10 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - 不通过：留在当前 dev 任务修复，状态改回 `active` / `blocked`，修复后重新验证再复审
 - **状态透明化**：每个状态转换（review 不通过 / 修复开始 / 修复完成待复审 / 复审通过或再次不通过 / 归档完成）**主动回执派发方**（当前状态 / 结果 / 下一步 / 预计），时机不晚于转换后一回合（向派发方简要回执：当前状态 / 结果 / 下一步 / 预计）
 - 不新建任务，除非审查意见已演变成独立需求
-- 复核者不应与实现者是同一执行者；单人开发时至少换一次会话（或隔时）复核
+- **复核者由实现 Worker 自己发起并指定**：独立复核子 agent / 会话（非实现者、只读、独立重跑验证），单人开发时至少换一次会话（或隔时）复核；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核
 - 独立复核也在同一任务 worktree 内重跑（不切回主检出），结论对应任务分支的 HEAD
 - **reviewer 只读 `评审基线` SHA**（`git show <sha>:<path>` / `git diff <sha>~1 <sha>`），不读工作区、不看实现者自述；复核结论写清所审基线 SHA
+- **复核记录写明 复核者（子 agent 名称 / 会话 ID）与 `评审基线` SHA**（复审 delta 写旧 → 新 SHA 与新基线）
 - **修复后 old→new delta 复审**：修复 commit → `awf review-baseline <ID>` 记新基线 → `git diff <旧基线>..<新基线> -- . ':!agent-workflow'` 只审增量 + 重跑验证 → 结论写 `复审 delta`
 - 复核必须**独立重跑** `project.yaml` 的验证命令，不能只读实现者的自述
 - 回归范围：除原任务外，至少覆盖被改动模块的相关测试；无法覆盖时写明理由
@@ -264,6 +265,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - [ ] 按状态机推进，每步更新任务块「状态 / 最近更新 / 下一步」
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
+- [ ] 复核者由实现 Worker 自己指定（独立复核子 agent / 会话，非实现者、只读、独立重跑）；Manager 不指派、只验收；复核记录写明 复核者（子 agent 名称 / 会话 ID）与 评审基线 SHA
 - [ ] 写「已完成/已归档」前过落地证据门：逐目标核对磁盘/仓库实况，不达标写「待确认」或置 blocked
 - [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 记录 skill-event（complete/friction）→ 本地 commit（禁 push）
 

@@ -34,7 +34,7 @@
 2. 认领。任务进入 `current/` 后才允许持续修改，Owner 和范围必须明确。
 3. 执行。每次修改任务正文都追加一条 `awf log`，新发现的独立问题进入 cache 或新任务。
 4. 验证。使用可重复命令、最小复现或人工验收记录结果。不可验证时写明阻塞原因。
-5. 复核。涉及代码、契约、外部状态或公开行为的任务进入 review。复核者独立重跑验证并核对落地证据。
+5. 复核。涉及代码、契约、外部状态或公开行为的任务进入 review。复核者独立重跑验证并核对落地证据。**复核者由实现 Worker 自己发起并指定**：必须是一个独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收回执，仅在 Worker 请求或跨任务对照时协调交叉复核。复核记录必须写明复核者（子 agent 名称 / 会话 ID）与所审 `评审基线` SHA。
 6. 收口。补齐结果和未解决项，刷新 `awf status`，通过 `check_workflow.sh`，再归档和本地提交。
 
 ## 工作树隔离：一任务一 worktree（写任务默认）
@@ -56,8 +56,19 @@
 2. 提交：`git -C <worktree> add -A && git -C <worktree> commit -m "<type>(<scope>): <说明>"`。
 3. 冻结基线：`~/.agents/skills/agent-workflow-scaffold/bin/awf review-baseline <ID>`（写 `| 评审基线 | <sha> |` 并追加一条 `review` 日志；`--sha <commit>` 可指定，须是 HEAD 祖先）；随后 commit 这次账本改动（只允许 `agent-workflow/` 账本改动）。
 4. `awf check` 对 `状态=review` 的任务强制校验：有 `评审基线`、可解析、是 HEAD 祖先、**工作区干净**、基线之后**只有 `agent-workflow/` 账本改动**。任一条不满足即 FAIL——不得带脏工作区进入 review。
-5. **reviewer 只读该 SHA**：`git -C <worktree> show <sha>:<path>` / `git diff <sha>~1 <sha>`，不以工作区或实现者口述为证据；复核结论写清所审的 `评审基线` SHA。
-6. **修复后做 old→new delta 复审**：修复 commit 后重跑 `awf review-baseline <ID>` 记录新基线并 commit；复审只看 `git diff <旧基线>..<新基线> -- . ':!agent-workflow'`（或 `git log --oneline <旧>..<新>`）的增量并重跑验证，结论写 `复审 delta`。旧基线是原 PASS 的审查对象，不被覆盖。
+5. **reviewer 只读该 SHA**：`git -C <worktree> show <sha>:<path>` / `git diff <sha>~1 <sha>`，不以工作区或实现者口述为证据；复核结论写清所审的 `评审基线` SHA。**复核者由实现 Worker 自己发起并指定**为独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核。
+6. **复核记录最小字段**（任务 `### 复核结论` 或 `memory/cache/review_*.md`）：`复核者`（独立复核子 agent 名称 / 会话 ID，非实现者）+ `评审基线` SHA + verdict + 独立重跑的命令与输出摘要；复审 delta 再写旧 → 新 SHA 与新基线。不得只写「已复核」。
+7. **修复后做 old→new delta 复审**：修复 commit 后重跑 `awf review-baseline <ID>` 记录新基线并 commit；复审只看 `git diff <旧基线>..<新基线> -- . ':!agent-workflow'`（或 `git log --oneline <旧>..<新>`）的增量并重跑验证，结论写 `复审 delta`（复核者 + 旧/新基线）。旧基线是原 PASS 的审查对象，不被覆盖。
+
+复核记录模板（最小）：
+
+```text
+### 复核结论
+- 复核者：<独立复核子 agent 名称 / 会话 ID>（实现 Worker 指定，非实现者）
+- 评审基线：<SHA>（复审 delta：<旧 SHA> → <新 SHA>）
+- verdict：PASS | 需修改
+- 独立重跑：<命令> → <输出摘要>
+```
 
 ## 合入串行化：同一时间只允许一个分支合入主分支
 

@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:f9a7bee9 -->
+<!-- awf:begin v1 digest:240a86f9 -->
 # agent-workflow-kit
 
 生成、安装与校验 agent 工作流框架的脚手架（任务账本 / 流程规范 / 根入口）
@@ -62,13 +62,14 @@
 - 评审冻结快照（DEV-264）：`awf review-baseline <ID>` 记录 `评审基线` SHA（进 review 前必须 commit）；`awf check` 拦截 review 任务 dirty / 缺基线 / 基线后非账本改动；reviewer 只读该 SHA，修复后 old→new delta 复审
 - 合入串行化（DEV-264）：`awf merge <分支> --task <ID> --worktree <path>` —— merge 锁（git common dir lease）→ rebase → `merge --ff-only` → 主分支复跑 gate → 清理 worktree/分支（失败回滚）
 - 一屏总览（DEV-264）：`awf overview [--json]` —— current/review/blocked 任务、各客户端会话 + ctx%、池用量、worktree/未合并分支、超时/待回执、待拍板
+- 复核者自选（DEV-265）：独立复核由实现 Worker 自己发起并指定独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求 / 跨任务对照时协调交叉复核；复核记录写明复核者（子 agent 名称 / 会话 ID）与 `评审基线` SHA
 
 ## 并行
 
 - 可并行单元：插件与技能源(dsh-awf-dashboard/ install.sh), 工作流规范(agent-workflow/README.md agent-workflow/workflows/), 测试与CI(test/ .github/), 文档(docs/ README.md prompt.md)
 - 共享写点（任何并行单元都不得同时修改）：agent-workflow/project.yaml, AGENTS.md, dsh-awf-dashboard/skills/agent-workflow-scaffold/templates/, dsh-awf-dashboard/skills/agent-dispatch/scripts/awf-peer, dsh-awf-dashboard/skills/agent-dispatch/scripts/claude-run, dsh-awf-dashboard/skills/agent-dispatch/scripts/codex-run, dsh-awf-dashboard/skills/agent-dispatch/SKILL.md
 - 并行时账本只由主线写；子任务返回结果，由主线合并进 `tasks/<type>/current/<ID>.md`
-- 实现与复核尽量由不同会话/角色承担；复核必须独立重跑验证命令，不能只看实现者自述
+- **复核者由实现 Worker 自己指定**：独立复核子 agent / 会话（非实现者、只读、独立重跑），Manager 不指派复核者、只验收（仅 Worker 请求 / 跨任务对照时协调交叉复核）；复核必须独立重跑验证命令，不能只看实现者自述；复核记录写明复核者（子 agent 名称 / 会话 ID）与 `评审基线` SHA
 
 ## 工作树（一任务一 worktree，写任务默认）
 

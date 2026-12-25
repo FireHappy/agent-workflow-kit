@@ -43,7 +43,7 @@ metrics: trigger_rate, decomposition_success_rate, coordination_overhead, team_r
 
 1. **一个任务只用一棵工作树**：队长建好并把 worktree 路径写进任务块 `分支/工作区` 与成员任务；成员不各自另建 worktree，不在主检出切分支
 2. **成员会话 cwd 保持目标项目主目录**：不要把 worktree 注册成新项目 / 新工作区（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；成员在 worktree 内操作（`cd <worktree> && ...` / `git -C <worktree> ...`）
-3. **只本地 commit 到任务分支，不 push**；reviewer 在同一个 worktree 内独立重跑验证命令
+3. **只本地 commit 到任务分支，不 push**；reviewer 在同一个 worktree 内独立重跑验证命令；**reviewer 由实现 Worker（队长）自己指定**为独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核
 4. **验证 + 独立复核 PASS 后自动合入**（无需再等老板 / Manager 确认）：用 `awf merge <分支> --task <ID> --worktree <path>` 串行合入（`awf-merge.lock` lease 锁 → rebase 最新主分支 → `merge --ff-only` → 主分支复跑 gate → 清理 worktree/分支；**禁止多会话并发改主分支指针**）
 5. **例外**：纯查询 / 只读、不改仓库的任务不建 worktree；跨仓库任务仍走 `agent-dispatch/SKILL.md`（用它的派发任务包模板）
 
@@ -93,7 +93,7 @@ docs（设计/契约，可裁剪）
               └─> archive（文档回填 + 队长提交）
 ```
 
-- 成员：`doc-writer`（可省）+ `implementer` + `reviewer`
+- 成员：`doc-writer`（可省）+ `implementer` + `reviewer`。**复核者由实现 Worker（队长）自己指定**为独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核
 - 硬性要求：实现只改声明范围；验证命令必须实际执行；review 必须独立重跑，禁止只读自我报告
 - 账本：`tasks/dev/`，ID `DEV-xxx`
 
@@ -155,6 +155,8 @@ git diff --check
 
 ### 评审冻结快照（团队复核，强制）
 
+- **复核者由实现 Worker（队长）自己指定**为独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核。
+- 复核记录（任务 `### 复核结论` 或 `memory/cache/review_*.md`）必须写明 **复核者（子 agent 名称 / 会话 ID）** 与 `评审基线` SHA（复审 delta 写旧 → 新 SHA）。
 - 进入 review 前必须先 **commit**（WIP commit 可），`awf review-baseline <ID>` 记录 `评审基线` SHA；`awf check` 对 review 任务校验脏工作区 / 缺基线 / 基线后非账本改动。
 - reviewer 只读该 SHA（`git show <sha>:<path>`），不读未提交工作区；可在同一 worktree 内独立重跑验证，但结论对应 `评审基线`。
 - 修复后旧→新 delta 复审：`git diff <旧基线>..<新基线> -- . ':!agent-workflow'` + 重跑验证，写 `复审 delta`。
@@ -232,7 +234,7 @@ git diff --check
 ```text
 目标：<一句话交付物>
 轨道：B/dev
-成员：implementer（实现）、reviewer（独立复核）
+成员：implementer（实现）、reviewer（独立复核，由实现 Worker 自己指定；Manager 不指派）
 
 t1 实现：kind=implementation
   inScope: <文件/目录>
@@ -240,7 +242,7 @@ t1 实现：kind=implementation
   acceptance: <可判定的结果>
 
 t2 复核：kind=review，deps=t1，reviewedTaskId=t1
-  要求：独立重跑 verify；输出 verdict + findings
+  要求：独立重跑 verify；输出 verdict + findings + 复核者（子 agent/会话 ID）+ 评审基线 SHA
 
 队长：建队前登记 <type>-xxx；收尾归档 → check → status → commit
 ```
