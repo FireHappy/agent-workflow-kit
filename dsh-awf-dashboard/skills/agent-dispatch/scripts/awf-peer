@@ -108,6 +108,8 @@ def wait_timeout_default() -> int:
 
 def mark_wait_timeout(task: dict, seconds: int, detail: str = "") -> str:
     """记录调用方等待超时，保留 running 作为真实执行状态。"""
+    if task.get("wait_timeout") and int(seconds) <= 0:
+        return "wait_timeout"
     task["status"] = "running"
     task["wait_timeout"] = {
         "at": now_ms(), "seconds": max(0, int(seconds)),
@@ -302,6 +304,27 @@ def task_wait_lock(task_id: str):
             fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+
+
+@contextmanager
+def try_task_wait_lock(task_id: str):
+    """非阻塞查询锁：长 watcher 占锁时让 status 使用磁盘快照，不阻塞。"""
+    lock_dir = state_home() / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / (re.sub(r"[^\w.-]", "_", task_id) + ".wait.lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except BlockingIOError:
+            pass
+        yield acquired
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def all_tasks() -> list:
@@ -3588,6 +3611,7 @@ def refresh_task(task: dict) -> dict:
     # 让旧 JSON 也能继续探测真实执行结果。
     normalize_legacy_timeout(task)
     previous = "running" if previous == "timeout" else previous
+    task.pop("probe_error", None)
     if apply_governance(task):
         save_task(task)
         return task
@@ -3648,6 +3672,7 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
     deadline = time.time() + max(0, timeout)
     previous_status = task.get("status")
     normalize_legacy_timeout(task)
+    previous_status = "running" if previous_status == "timeout" else previous_status
     if task.get("client") == "dsh":
         while True:
             if check_governance(task):
@@ -4591,11 +4616,11 @@ def cmd_status(args) -> int:
     if args.task_id:
         task = load_task(args.task_id)
         try:
-            with task_wait_lock(task["task_id"]):
-                task = refresh_task(task)
-        except PeerError as error:
+            with try_task_wait_lock(task["task_id"]) as acquired:
+                if acquired:
+                    task = refresh_task(load_task(args.task_id))
+        except Exception as error:
             task["probe_error"] = str(error)
-            save_task(task)
         view = task_view(task)
         if args.json:
             print(json.dumps(view, ensure_ascii=False, indent=2))
@@ -4624,11 +4649,11 @@ def cmd_status(args) -> int:
     tasks = []
     for task in all_tasks()[: args.limit]:
         try:
-            with task_wait_lock(task["task_id"]):
-                task = refresh_task(task)
-        except PeerError as error:
+            with try_task_wait_lock(task["task_id"]) as acquired:
+                if acquired:
+                    task = refresh_task(load_task(task["task_id"]))
+        except Exception as error:
             task["probe_error"] = str(error)
-            save_task(task)
         tasks.append(task)
     if args.json:
         print(json.dumps([task_view(task) for task in tasks], ensure_ascii=False, indent=2))
