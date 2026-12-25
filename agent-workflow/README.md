@@ -166,6 +166,16 @@
 5. 子任务先 `verify/review`，再由主任务 Owner 合流归档
 6. 实现与复核尽量由不同会话/角色承担；复核必须独立重跑验证命令，不接受只读自述
 
+### 工作树隔离（一任务一 worktree，写任务默认）
+
+涉及仓库写入的任务默认**一任务一 worktree**：
+
+1. 在目标项目基于最新主分支建独立 worktree + 任务分支：分支 `feat/<任务ID>-<slug>`（缺陷可 `fix/<任务ID>-<slug>`），路径 `<repo>.worktrees/<任务ID>` 或项目约定目录（仓库外，主树 `git status` 保持干净）；基线 kit 是 `dev`、多数项目 `main`，不要硬编码
+2. 实现、验证（check / smoke / test）与独立复核都在 worktree 内完成；只本地 commit 到任务分支，**不 push**
+3. **Worker 会话 cwd 保持目标项目主目录**，不把 worktree 注册成新项目 / 新工作区（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 路径，Worker 在 worktree 内操作
+4. 验收通过并等老板 / Manager **明确确认**后：在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+5. 例外：纯查询 / 只读、不涉及仓库写入的任务不建 worktree
+
 > 任务路由先判目标仓库：目标仓库 == 当前工作区时，小任务单会话、**可并行拆分才用团队**（三轨流程见 kit 的 `skills/team-flow/SKILL.md`）；目标仓库 ≠ 当前工作区时用 `agent-dispatch` 技能（`awf-peer` 派到目标项目已有 Worker 会话；无 Worker 时用一次性 CLI）执行，**团队不承载跨仓库任务**。本模板不绑定具体 harness。
 
 ---

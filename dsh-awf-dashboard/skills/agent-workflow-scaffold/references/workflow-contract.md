@@ -37,6 +37,16 @@
 5. 复核。涉及代码、契约、外部状态或公开行为的任务进入 review。复核者独立重跑验证并核对落地证据。
 6. 收口。补齐结果和未解决项，刷新 `awf status`，通过 `check_workflow.sh`，再归档和本地提交。
 
+## 工作树隔离：一任务一 worktree（写任务默认）
+
+涉及仓库写入的任务默认**一任务一 worktree**：在目标项目基于最新主分支创建独立 worktree + 任务分支，实现、验证（check / smoke / test）和独立复核都在 worktree 内完成；只本地 commit 到任务分支，**不 push**。纯查询 / 只读、不涉及仓库写入的任务不建 worktree。
+
+- **命名**：任务分支 `feat/<任务ID>-<slug>`（缺陷修复可 `fix/<任务ID>-<slug>`）；worktree 路径 `<repo>.worktrees/<任务ID>` 或项目约定目录，放在主仓库外，主树 `git status` 保持干净。
+- **基线**：目标项目最新主分支（kit 是 `dev`，多数项目是 `main`，不要硬编码）；不动主工作树当前分支，不 reset 别人的改动。
+- **会话 cwd**：Worker 会话 cwd 保持目标项目主目录，**不要把 worktree 注册成新项目 / 新工作区**（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 路径，Worker 在 worktree 内操作（`cd <worktree> && ...` 或 `git -C <worktree> ...`）。`awf bootstrap` / `awf register` 在链接 worktree 内一律不写工会（已登记则保持主检出路径，未登记也不新建）并提示。
+- **验收 → 合入**：验收通过并等老板 / Manager **明确确认**后：在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支。未确认前不合并、不 push、不删任务分支。
+- 任务块 `分支/工作区` 字段写分支名与 worktree 路径；实现、验证、复核记录落同一任务账本。
+
 ## 路由与技能使用记录
 
 ```sh

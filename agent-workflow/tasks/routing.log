@@ -16,3 +16,4 @@
 2026-12-25 22:42 | mode=full | task_id=DEV-253 | skill=dev | reason=awf-peer 新增项目级 [awf] 会话复用池（查池/改名/归组断言/并发占用）+ SKILL + 测试 + 实测；跨 awf-peer 与测试、文档 | outcome=recorded
 2026-12-25 22:52 | mode=full | task_id=DEV-254 | skill=dev | reason=awf-peer 上下文占用读取/阈值/过长归档重建/池上限 5/超限重试 + SKILL + 测试（跨模块多文件） | outcome=进入 current
 2026-12-25 23:10 | mode=full | task_id=DEV-255 | skill=dev | reason=跨客户端派发规则统一到 awf-peer/agent-dispatch：新增能力适配/拒绝、补测试与 SKILL 文档，涉及共享脚本与测试，需完整流程 | outcome=recorded
+2026-12-25 23:12 | mode=full | task_id=DEV-256 | skill=dev | reason=把一任务一 worktree 规范写入 agent-dispatch/dev/team-flow/agent-workflow-scaffold 技能与 AGENTS.md 模板并补 smoke 断言，涉及共享写点与契约 | outcome=进入 current

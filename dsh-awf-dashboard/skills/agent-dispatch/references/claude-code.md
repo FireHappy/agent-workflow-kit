@@ -44,7 +44,7 @@ printf '%s' "$PROMPT" | "$CLAUDE_RUN" -C /path/to/repo
 | 默认只读 | `--permission-mode dontAsk --tools Read,Grep,Glob` | 读文件 / 搜索；不能写、不能跑 Bash |
 | `--write` | `--permission-mode acceptEdits --allowedTools Read,Write,Edit,Glob,Grep,Bash` | 改文件 + 跑 Bash（相当于 codex 的 workspace-write） |
 
-- **默认只读**；要改仓库必须显式 `--write`，且 `-C` 是目标仓库。
+- **默认只读**；要改仓库必须显式 `--write`，且 `-C` 指向目标仓库——写任务时指向任务 worktree（`<repo>.worktrees/<任务ID>`），见 `agent-dispatch/SKILL.md`「五、一任务一 worktree」。
 - 本技能**不提供** `--dangerously-skip-permissions` 开关；`--permission-mode bypassPermissions` 也不要手敲。
 - `-t 秒` 超时（默认 900）；`--max-turns N`；退出码 0 成功 / 1 参数或环境错误 / 2 Claude 失败 / 124 超时。
 

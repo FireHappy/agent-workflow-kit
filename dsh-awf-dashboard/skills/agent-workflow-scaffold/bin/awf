@@ -973,7 +973,9 @@ cmd_bootstrap() {
   say "已刷新 AGENTS.md 受控区块（digest: ${P_DIGEST}）"
 
   if is_registered; then
-    if write_registration; then
+    if worktree_registration_guard "$root"; then
+      say "当前在链接 worktree：跳过工会刷新（工会保持指向主检出，worktree 不作为工作区登记）"
+    elif write_registration; then
       say "已刷新工会（全局项目索引）：$P_ID → $PWD"
     else
       warn "工会（全局项目索引）刷新失败（不影响本次 bootstrap）"
@@ -2396,6 +2398,48 @@ write_registry_index() {
 # 使用当前 P_* 与 ${PWD}；调用前必须已 load_project 且 cd 到项目根。
 # 全程持锁：锁内重新读取当前 REGISTRY、按 P_ID 合并本行后原子替换，
 # 再重建 AGENTS.md 受控区块，杜绝并发 register/bootstrap 的丢失更新。
+# 已登记路径查询：输出 REGISTRY 中该 P_ID 的路径（第3列），没有则返回 1。
+registered_path() {
+  [ -f "$REGISTRY" ] || return 1
+  local rid ralias rpath rentry
+  while IFS='|' read -r rid ralias rpath rentry; do
+    if [ "$(trim "$rid")" = "$1" ]; then
+      trim "$rpath"
+      return 0
+    fi
+  done < "$REGISTRY"
+  return 1
+}
+
+# 当前目录是否 git 链接 worktree（git worktree add 出来的，不是主检出）。
+is_linked_worktree() {
+  local root="${1:-$PWD}" gd common
+  command -v git >/dev/null 2>&1 || return 1
+  gd="$(git -C "$root" rev-parse --git-dir 2>/dev/null)" || return 1
+  common="$(git -C "$root" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$gd" ] && [ -n "$common" ] || return 1
+  case "$gd" in /*) ;; *) gd="$root/$gd" ;; esac
+  case "$common" in /*) ;; *) common="$root/$common" ;; esac
+  gd="$(cd "$gd" 2>/dev/null && pwd -P)" || return 1
+  common="$(cd "$common" 2>/dev/null && pwd -P)" || return 1
+  [ "$gd" != "$common" ]
+}
+
+# DEV-256：链接 worktree 一律不写工会（工会必须指向主检出），无论项目是否已登记、
+# 旧登记路径是否还存在。命中时返回 0（调用方跳过 write_registration）；主检出返回 1。
+worktree_registration_guard() {
+  local root="${1:-$PWD}" existing
+  is_linked_worktree "$root" || return 1
+  existing="$(registered_path "$P_ID" 2>/dev/null || true)"
+  if [ -n "$existing" ] && [ "$existing" != "$root" ] && [ -d "$existing" ]; then
+    warn "当前是链接 worktree（${root}）：工会保持已登记主目录 ${existing}，不把 worktree 注册成项目/工作区"
+  else
+    warn "当前是链接 worktree（${root}）：不把 worktree 注册成项目/工作区（工会不变）"
+  fi
+  say "worktree 只做任务分支；需要登记 / 刷新工会请回主目录运行 awf register"
+  return 0
+}
+
 write_registration() {
   registry_lock
   mkdir -p "$AGENTS_HOME"
@@ -2429,6 +2473,9 @@ cmd_register() {
   cd "$root"
   load_project "agent-workflow/project.yaml"
 
+  if worktree_registration_guard "$root"; then
+    return 0
+  fi
   write_registration
   say "已登记：$P_ID → $root"
   say "工会（全局项目索引）：$REGISTRY_INDEX"

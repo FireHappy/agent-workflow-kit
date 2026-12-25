@@ -37,6 +37,16 @@ metrics: trigger_rate, decomposition_success_rate, coordination_overhead, team_r
 
 这一步是原来最大的缺口：团队"完成"很容易，账本里却查不到对应记录。
 
+## 0.5. 一任务一 worktree（团队共用任务工作树；写任务默认）
+
+涉及仓库写入的团队任务同样默认**一任务一 worktree**：队长在登记账本后、建队前，在目标项目基于最新主分支创建 worktree + 任务分支（`feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>` 或项目约定目录；基线 kit 是 `dev`、多数项目 `main`，不要硬编码）。实现、验证（check / smoke / test）与独立复核都在这个 worktree 内完成。
+
+1. **一个任务只用一棵工作树**：队长建好并把 worktree 路径写进任务块 `分支/工作区` 与成员任务；成员不各自另建 worktree，不在主检出切分支
+2. **成员会话 cwd 保持目标项目主目录**：不要把 worktree 注册成新项目 / 新工作区（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；成员在 worktree 内操作（`cd <worktree> && ...` / `git -C <worktree> ...`）
+3. **只本地 commit 到任务分支，不 push**；reviewer 在同一个 worktree 内独立重跑验证命令
+4. **验收通过并等老板 / Manager 明确确认后**才：在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+5. **例外**：纯查询 / 只读、不改仓库的任务不建 worktree；跨仓库任务仍走 `agent-dispatch/SKILL.md`（用它的派发任务包模板）
+
 ## 1. 什么时候用
 
 - 多文件、跨模块、需要独立复核的改动
@@ -67,7 +77,7 @@ docs（撰写）
 
 ```text
 docs（设计/契约，可裁剪）
-  └─> dev（实现，不 commit）
+  └─> dev（在任务 worktree 内实现，不 commit）
         └─> review-test（独立复核 + 独立重跑验证）
               └─> archive（文档回填 + 队长提交）
 ```
@@ -151,7 +161,7 @@ git diff --check
 
 ## 4. 队长职责（三轨通用，不可下放）
 
-1. 开工前登记账本（见 §0）
+1. 开工前登记账本（见 §0），并按 §0.5 建任务 worktree + 任务分支（写任务；只读例外）
 2. 建队前贴 3 行计划摘要（目标 / 轨道与成员 / 验收）；team 启动使用 `approval=automatic`（用户已授权），不再 staged 审批，发现方向错误立即叫停或改任务
 3. 账本只由队长写；成员只报告
 4. 收尾顺序固定：**归档 → `check_workflow.sh` → `awf status` → 本地 commit**

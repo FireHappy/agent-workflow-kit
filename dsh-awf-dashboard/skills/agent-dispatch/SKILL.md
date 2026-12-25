@@ -159,9 +159,37 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
    - `awf register` 会把工会项目自动同步到 DSH / OpenCode / Codex / Claude Code 的项目表（缺的补，已有的不删；`AWF_PROJECT_SYNC=0` 可关闭；也可 `awf sync-projects` 单独跑）。
 3. 只想找标题匹配的常驻 Worker 时，仍可 `list --project <目标目录>` + `send --worker <名称> --project <目标目录>`（按客户端优先级自动选绑定）。
 4. 没有常驻 Worker 时，在目标仓库里用一次性 CLI（`claude-run -C <目标目录>` 或 `codex-run -C <目标目录>`）执行，不要直接在当前会话改目标仓库。
-5. 需要写代码时默认用独立 worktree/分支或在目标项目自己的会话中执行；派发方只做验收，不代写。
+5. 需要写代码时默认用独立 worktree/分支（按下面「五、一任务一 worktree」执行），或在目标项目自己的会话中执行：Worker 在目标项目的独立 worktree + 任务分支内实现 / 验证，会话 cwd 保持目标项目主目录；派发方只做验收，不代写。
 
-## 五、核验与回报
+## 五、一任务一 worktree（写任务默认）
+
+涉及仓库写入的派发任务默认**一任务一 worktree**：在目标项目基于最新主分支创建独立 worktree + 任务分支，实现、验证（check / smoke / test）与独立复核都在 worktree 内完成；只本地 commit 到任务分支，**不 push**。纯查询 / 只读、不改仓库的任务不建 worktree。
+
+派发方（Manager）在任务包写清 worktree 路径与分支要求，**不替 Worker 在主检出切分支**，也不动主工作树里别人的未提交改动：
+
+1. **目标项目任务 ID**：Worker 先在目标项目自己的账本 `agent-workflow/tasks/<type>/` 创建/认领本项目任务（用该项目的 `DEV-xxx`，不是 Manager 的票号），并在回报里给出这个 ID。
+2. **worktree + 任务分支**：基线用目标项目最新主分支（kit 是 `dev`，多数项目 `main`，不要硬编码）；分支 `feat/<任务ID>-<slug>`（缺陷可 `fix/<任务ID>-<slug>`），路径 `<repo>.worktrees/<任务ID>` 或项目约定目录。Worker 自己执行例如 `git -C <repo> worktree add ../<repo>.worktrees/<任务ID> -b feat/<任务ID>-<slug> <主分支>`；分支已存在不加 `-b`。
+3. **会话 cwd 不变**：Worker 会话 cwd 保持目标项目主目录，**不要把 worktree 注册成新项目 / 新工作区**（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 绝对路径，Worker 在 worktree 内操作（`cd <worktree> && ...` / `git -C <worktree> ...`）。
+4. **在 worktree 内完成**：实现、check / smoke / test、独立复核都在 worktree 内做；只本地 commit 到任务分支，不 push、不自行合入主分支。
+5. **验收与合入**：验收通过并等老板 / Manager **明确确认**后才：同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支。
+6. **例外**：纯查询 / 只读任务不建 worktree，也不建任务分支。
+
+### 派发任务包模板
+
+```
+【目标项目】<路径>
+【目标项目任务 ID】<目标项目自身账本 DEV-xxx / DEBUG-xxx 等；Worker 创建或认领后填写>
+【worktree / 分支】<worktree 路径> + feat/<任务ID>-<slug>（基线：最新 <主分支>）
+【任务】<一句话目标 + 背景/票据>
+【修改范围】<只列文件/目录，写明禁止触碰的共享写点>
+【验收】<可复跑的命令或可核对的产物；awf verify、check/smoke/test>
+【回报】目标项目任务 ID · 账本状态 · worktree 路径与分支名 · commit · 验证命令与输出摘要 · 未验证点
+【边界】只在 worktree 内写；cwd 保持目标项目主目录，不注册新工作区；只本地 commit，不 push；合并等老板 / Manager 明确确认
+```
+
+> 纯查询 / 只读任务不建 worktree：模板去掉 worktree / 分支与边界行，回报仍要结论与证据。
+
+## 六、核验与回报
 
 派发完成后不要只转述 agent 自述，自己核验证据：`git status` / `git diff`、测试/构建输出、产出文件。
 

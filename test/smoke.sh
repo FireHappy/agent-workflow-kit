@@ -1395,5 +1395,88 @@ if [ "${SKILL_ONLY:-0}" = "0" ]; then
   fi
 fi
 
+# 35. DEV-256：一任务一 worktree 规范（写任务默认）
+for f in \
+  "$SKILLS_DIR/agent-dispatch/SKILL.md" \
+  "$SKILLS_DIR/dev/SKILL.md" \
+  "$SKILLS_DIR/team-flow/SKILL.md" \
+  "$SKILLS_DIR/agent-workflow-scaffold/SKILL.md" \
+  "$SKILLS_DIR/agent-workflow-scaffold/references/workflow-contract.md"; do
+  assert_grep '一任务一 worktree' "$f" "DEV-256 $(basename "$f") 含一任务一 worktree 规范"
+done
+assert_grep 'feat/<任务ID>-<slug>' "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-256 agent-dispatch 含任务分支命名"
+assert_grep '【目标项目任务 ID】' "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-256 派发任务包模板含目标项目任务 ID"
+assert_grep '【回报】' "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-256 派发任务包模板含回报要求"
+assert_grep 'cwd 保持目标项目主目录' "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-256 agent-dispatch 写 cwd 保持主目录"
+assert_grep '不 push' "$SKILLS_DIR/dev/SKILL.md" "DEV-256 dev 技能写不 push"
+assert_grep '纯查询 / 只读' "$SKILLS_DIR/dev/SKILL.md" "DEV-256 dev 技能写只读例外"
+assert_grep '一任务一 worktree' "$SKILLS_TPL/AGENTS.md.tmpl" "DEV-256 AGENTS.md 模板含一任务一 worktree"
+assert_grep '工作树隔离' "$SKILLS_TPL/README.md" "DEV-256 README 模板含工作树隔离"
+assert_grep '一任务一 worktree' "$PROJ/AGENTS.md" "DEV-256 init 生成的新项目入口含一任务一 worktree"
+assert_grep '一任务一 worktree' "$PROJ/agent-workflow/README.md" "DEV-256 init 生成的新项目 README 含一任务一 worktree"
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_grep '一任务一 worktree' "$KIT_DIR/AGENTS.md" "DEV-256 kit 自身 AGENTS.md 入口含一任务一 worktree"
+  assert_grep '一任务一 worktree' "$KIT_DIR/agent-workflow/README.md" "DEV-256 kit 自身 README 含一任务一 worktree"
+fi
+
+# 36. DEV-256：链接 worktree 内 bootstrap / register 不把工会路径改成 worktree
+if command -v git >/dev/null 2>&1; then
+  WT_PROJ="$TMP/wtproj"
+  WT_DIR="$TMP/wtproj-wt"
+  "$SKILLS_BIN" init "$WT_PROJ" --name "worktree 守卫" --no-register >/dev/null 2>&1
+  ( cd "$WT_PROJ" && "$SKILLS_BIN" register >/dev/null 2>&1 )
+  git -C "$WT_PROJ" init -q >/dev/null 2>&1
+  git -C "$WT_PROJ" add -A >/dev/null 2>&1
+  git -C "$WT_PROJ" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+    commit -qm init >/dev/null 2>&1
+  if git -C "$WT_PROJ" worktree add "$WT_DIR" -b feat/WT-1-probe >/dev/null 2>&1; then
+    ( cd "$WT_DIR" && "$SKILLS_BIN" bootstrap >/dev/null 2>&1 ); rc=$?
+    if [ "$rc" -eq 0 ] && grep -Fq "| $WT_PROJ |" "$DSH_AGENTS_HOME/projects.tsv" \
+       && ! grep -Fq "$WT_DIR" "$DSH_AGENTS_HOME/projects.tsv"; then
+      ok "DEV-256 worktree 内 bootstrap 保持工会主检出路径（exit=0）"
+    else
+      bad "DEV-256 worktree 内 bootstrap 保持工会主检出路径失败（exit=$rc）"
+    fi
+    ( cd "$WT_DIR" && "$SKILLS_BIN" register >/dev/null 2>&1 ); rc=$?
+    if [ "$rc" -eq 0 ] && grep -Fq "| $WT_PROJ |" "$DSH_AGENTS_HOME/projects.tsv" \
+       && ! grep -Fq "$WT_DIR" "$DSH_AGENTS_HOME/projects.tsv"; then
+      ok "DEV-256 worktree 内 register 不把 worktree 改成工会路径（exit=0）"
+    else
+      bad "DEV-256 worktree 内 register 把工会路径改成了 worktree（exit=$rc）"
+    fi
+    # 旧登记路径失效时，链接 worktree 内 register 同样不得把 worktree 写进工会
+    sed -i.bak "s#| $WT_PROJ |#| $WT_PROJ-gone |#" "$DSH_AGENTS_HOME/projects.tsv"
+    ( cd "$WT_DIR" && "$SKILLS_BIN" register >/dev/null 2>&1 ); rc=$?
+    if [ "$rc" -eq 0 ] && grep -Fq "| $WT_PROJ-gone |" "$DSH_AGENTS_HOME/projects.tsv" \
+       && ! grep -Fq "$WT_DIR" "$DSH_AGENTS_HOME/projects.tsv"; then
+      ok "DEV-256 已登记路径缺失时 worktree 内 register 仍不写工会（exit=0）"
+    else
+      bad "DEV-256 已登记路径缺失时 worktree 内 register 把 worktree 写进了工会（exit=$rc）"
+    fi
+  else
+    bad "DEV-256 无法创建 git worktree（smoke 环境）"
+  fi
+  # 未登记的项目：链接 worktree 内 register 也不得新建工会登记
+  WT_UNREG="$TMP/wtunreg"
+  WT_UNREG_WT="$TMP/wtunreg-wt"
+  "$SKILLS_BIN" init "$WT_UNREG" --name "worktree 未登记" --no-register >/dev/null 2>&1
+  git -C "$WT_UNREG" init -q >/dev/null 2>&1
+  git -C "$WT_UNREG" add -A >/dev/null 2>&1
+  git -C "$WT_UNREG" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+    commit -qm init >/dev/null 2>&1
+  if git -C "$WT_UNREG" worktree add "$WT_UNREG_WT" -b feat/WT-2-probe >/dev/null 2>&1; then
+    ( cd "$WT_UNREG_WT" && "$SKILLS_BIN" register >/dev/null 2>&1 ); rc=$?
+    if [ "$rc" -eq 0 ] && ! grep -Fq "$WT_UNREG_WT" "$DSH_AGENTS_HOME/projects.tsv"; then
+      ok "DEV-256 未登记项目的链接 worktree 内 register 不写工会（exit=0）"
+    else
+      bad "DEV-256 未登记项目的链接 worktree 内 register 写了工会（exit=$rc）"
+    fi
+  else
+    bad "DEV-256 无法创建未登记项目的 git worktree（smoke 环境）"
+  fi
+else
+  ok "DEV-256 未检测到 git，跳过 worktree 守卫测试"
+fi
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

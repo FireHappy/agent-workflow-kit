@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:9e0c4783 -->
+<!-- awf:begin v1 digest:3e381de4 -->
 # agent-workflow-kit
 
 生成、安装与校验 agent 工作流框架的脚手架（任务账本 / 流程规范 / 根入口）
@@ -56,6 +56,14 @@
 - 共享写点（任何并行单元都不得同时修改）：agent-workflow/project.yaml, AGENTS.md, dsh-awf-dashboard/skills/agent-workflow-scaffold/templates/, dsh-awf-dashboard/skills/agent-dispatch/scripts/awf-peer, dsh-awf-dashboard/skills/agent-dispatch/scripts/claude-run, dsh-awf-dashboard/skills/agent-dispatch/scripts/codex-run, dsh-awf-dashboard/skills/agent-dispatch/SKILL.md
 - 并行时账本只由主线写；子任务返回结果，由主线合并进 `tasks/<type>/current/<ID>.md`
 - 实现与复核尽量由不同会话/角色承担；复核必须独立重跑验证命令，不能只看实现者自述
+
+## 工作树（一任务一 worktree，写任务默认）
+
+- 涉及仓库写入的任务默认在独立 worktree + 任务分支里做：基线用最新主分支（kit 是 `dev`，多数项目 `main`），分支 `feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>` 或项目约定目录；纯查询 / 只读任务不建 worktree
+- 实现、验证（check / smoke / test）和独立复核都在 worktree 内完成；只本地 commit 到任务分支，不 push
+- Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区；任务包写 worktree 路径，在 worktree 内操作
+- 验收通过并等老板 / Manager 明确确认后：同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+- 细则见 `agent-workflow-scaffold/references/workflow-contract.md` 的「工作树隔离」与各流程技能
 
 ## 跨项目
 

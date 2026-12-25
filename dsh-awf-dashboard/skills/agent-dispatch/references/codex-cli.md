@@ -148,7 +148,7 @@ printf '%s' "$PROMPT" | "$CODEX" exec ... -o /tmp/last.md -i /tmp/a.png
 ## 安全
 
 - prompt 会发往 `aisub.rokid-inc.com`，**禁止**粘贴密钥、token、客户隐私数据。
-- 默认 `read-only`；写仓库必须显式 `--write`，且工作目录要在预期仓库内。
+- 默认 `read-only`；写仓库必须显式 `--write`，且工作目录要在预期仓库内——写任务时 `-C` 指向任务 worktree（`<repo>.worktrees/<任务ID>`），见 `agent-dispatch/SKILL.md`「五、一任务一 worktree」。
 - 绝不使用 `--dangerously-bypass-approvals-and-sandbox`。
 
 ## 记录

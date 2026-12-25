@@ -86,6 +86,7 @@ agent-workflow/
 - [ ] 未修改用户已有的 `AGENTS.md` 区块外内容
 - [ ] AGENTS.md 入口含“派发”路由 → 技能 `agent-dispatch/SKILL.md`
 - [ ] 入口含“任务路由”：有团队能力时优先派发，无则单会话
+- [ ] 入口含「一任务一 worktree」约定（写任务默认独立 worktree + 任务分支；纯只读例外）
 - [ ] 需要跨项目发现时，`awf projects` 能列出新项目，`awf find <别名>` 能返回路径
 - [ ] 初始化/登记后，本机已运行的 DSH 工作区 / OpenCode 项目表 / Codex / Claude Code 能看到新项目（未安装或未运行的客户端跳过）
 
@@ -106,6 +107,10 @@ agent-workflow/
 
 执行任务时按任务类型**加载对应技能**（AGENTS.md 路由指向本技能，开工顺序强制加载）；
 技能随仓库符号链接自动更新，项目零升级。
+
+## 工作树约定（入口模板已写）
+
+`templates/AGENTS.md.tmpl` 已写入「一任务一 worktree」：涉及仓库写入的任务默认在目标项目基于最新主分支建独立 worktree + 任务分支（`feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>`），实现 / 验证 / 独立复核都在 worktree 内，只本地 commit 到任务分支、不 push；验收确认后合并并清理；纯只读任务例外。Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区。完整规则在 `references/workflow-contract.md`「工作树隔离」与各流程技能。
 
 ## 跨项目派发
 
