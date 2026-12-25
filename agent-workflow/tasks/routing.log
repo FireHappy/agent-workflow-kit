@@ -12,3 +12,4 @@
 2026-12-24 17:45 | mode=light | task_id=- | skill=- | reason=跨 agent 派发 v0：新增 awf-peer 轻量会话派发 CLI（opencode/dsh/codex list/send/wait/read），先替代繁琐票据流程跑通直发 | outcome=recorded
 2026-12-25 19:40 | mode=full | task_id=DEV-250 | skill=docs | reason=跨项目 docs 任务：命名规范落到 README、docs/design.md 及相关模板/CLI 文案，需验证、复核、归档 | outcome=进入 current
 2026-12-25 20:09 | mode=full | task_id=DEV-251 | skill=release | reason=骨架版本号 + CHANGELOG 收口：涉及版本契约/升级判定及多文件（verification/复核/归档后本地 commit） | outcome=进入 current
+2026-12-25 21:39 | mode=full | task_id=DEV-252 | skill=dev | reason=跨客户端派发体验：awf-peer 客户端未开自动启动后就绪派发、工会登记三端同步、任务完成结果回传发起方（三部分改动） | outcome=recorded

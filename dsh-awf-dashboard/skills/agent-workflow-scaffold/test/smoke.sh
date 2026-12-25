@@ -5,6 +5,7 @@
 #   - 技能形态（KIT_DIR=skill/ 或 ~/.dsh/skills/agent-workflow-scaffold/）：无项目入口文件，
 #     仓库级文档断言跳过（SKILL_ONLY=1 标记）
 set -eu
+export AWF_PROJECT_SYNC=0   # 测试用临时工会：不要同步到真实 DSH/OpenCode/Codex
 
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # DEV-218：技能/CLI/模板唯一源 = 插件 dsh-awf-dashboard/skills/（根 skills/bin/templates 已移除）

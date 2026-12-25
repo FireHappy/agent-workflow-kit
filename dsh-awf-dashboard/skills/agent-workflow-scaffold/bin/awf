@@ -176,6 +176,15 @@ awf — agent workflow framework
 
   awf register
       把当前项目登记到工会（全局项目索引：~/.agents/projects.tsv 与 AGENTS.md）。
+      登记成功后自动把工会里的项目同步到 DSH / OpenCode / Codex / Claude Code
+      的项目目录/工作区
+      （可用 AWF_PROJECT_SYNC=0 关闭自动同步）。
+
+  awf sync-projects [--json] [--only dsh|opencode|codex|claude]
+      把工会（全局项目索引，~/.agents/projects.tsv）里的项目补齐到 DSH、
+      OpenCode、Codex、Claude Code 的项目列表：只增不删、幂等、不改工会与
+      客户端已有设置；客户端未安装/未运行/存储不存在时跳过并给出原因。
+      只测一个客户端可重复 --only；--json 输出结构化结果。
 
   awf projects
       打印已登记的项目（别名 → 路径 → 角色；角色来自各项目 project.yaml 的
@@ -2396,6 +2405,18 @@ write_registration() {
   mv "$REGISTRY.tmp" "$REGISTRY"
   write_registry_index
   registry_unlock
+  sync_projects_clients
+}
+
+# 工会登记后的客户端项目列表同步（DEV-252；只增不删、失败不阻断 register）。
+sync_projects_clients() {
+  [ "${AWF_PROJECT_SYNC:-1}" = "0" ] && return 0
+  local helper="$SCRIPT_DIR/../scripts/sync-projects.py"
+  [ -f "$helper" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  if ! python3 "$helper"; then
+    warn "工会项目列表已更新，但同步到 DSH/OpenCode/Codex/Claude Code 失败；稍后可运行 awf sync-projects 重试"
+  fi
 }
 
 is_registered() {
@@ -2451,6 +2472,13 @@ cmd_find() {
     role="$(project_role "$(trim "$rpath")")"
     printf '%s\t%s\t%s\n' "$rid" "$(trim "$rpath")" "$role"
   done
+}
+
+cmd_sync_projects() {
+  local helper="$SCRIPT_DIR/../scripts/sync-projects.py"
+  [ -f "$helper" ] || die "找不到同步脚本：$helper"
+  command -v python3 >/dev/null 2>&1 || die "缺少 python3，无法同步客户端项目列表"
+  python3 "$helper" "$@"
 }
 
 # ---------------------------------------------------------------- log（DEV-216：执行记录只增不改）
@@ -3033,6 +3061,7 @@ main() {
     inbox)     cmd_inbox "$@" ;;
     validate)  cmd_validate "$@" ;;
     register)  cmd_register ;;
+    sync-projects) cmd_sync_projects "$@" ;;
     projects)  cmd_projects ;;
     find)      cmd_find "$@" ;;
     gitignore) cmd_gitignore "$@" ;;
@@ -3040,7 +3069,7 @@ main() {
     upgrade)     cmd_upgrade "$@" ;;
     install-hooks) cmd_install_hooks "$@" ;;
     ""|-h|--help|help) usage ;;
-    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
+    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks）" ;;
   esac
 }
 

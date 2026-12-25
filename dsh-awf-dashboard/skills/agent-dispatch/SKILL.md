@@ -44,6 +44,9 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 # 按 Worker 自动选会话（匹配标题/session id，按优先级选空闲绑定）
 "$DISPATCH/awf-peer" send --worker codex-pet "review 最近的修改" --project ~/Documents/GitHub/codex-pet-for-dsh
 
+# 复用已有常驻会话时顺手改标题，说明它现在负责什么
+"$DISPATCH/awf-peer" send --worker dsh-worker "继续处理 xxx" --title "[awf] xxx 验收" --project ~/Documents/GitHub/xxx
+
 # 等结果 / 读最近消息 / 看派发任务
 "$DISPATCH/awf-peer" wait p-20261224-xxxxxx --timeout 600
 "$DISPATCH/awf-peer" read dsh:session-xxx --last 5
@@ -61,6 +64,10 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
   - OpenCode：`opencode run --session` + `opencode api`（活跃状态、消息）
   - DSH：GUI Web RPC（自动发现端口 + 凭证自签 cookie；`session/list`、`session/page`、`session/prompt`）
   - Codex：`codex exec resume` + `~/.codex/sessions` 读取，结果从 `-o` 文件返回
+- 客户端自启：`send --worker` 解析目标客户端失败时，DSH（打开 App）/ OpenCode（`opencode service start`）默认自动启动并轮询就绪（默认 45s）后继续查找；只对支持启动的客户端生效且每次选派只启动一次。`AWF_PEER_AUTOSTART=0` 关闭，`AWF_PEER_START_TIMEOUT` 调等待，`AWF_PEER_<CLIENT>_START_CMD` 覆盖启动命令；`list` 不启动客户端
+- 复用会话标题：`send --title "<新标题>"` 在发 prompt 前先更新被复用会话的标题（DSH `session/rename`、OpenCode patch session API；Codex 没有标题概念），`task.title` 会落盘。常驻 Worker 被拿来做新任务时用能说明用途的标题，后续按标题找才不会认错。
+- DSH 工作区归属：发送前用 `workspace/create` 校验目标会话是否在该项目的 DSH 项目工作区里；不在时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错并保持零 prompt（`DSH 会话 ... 是项目 ... 的「未分组」会话`）。不会直接改运行中的 `workspace.json`；请先在 DSH 把该会话加入工作区，或重启 DSH 让其归组后再派发。
+- 结果回传：`send` 默认把任务完成/失败/超时的结果（task_id、状态、摘要）回传到发起会话（自动识别 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID`）；`--reply-to <client>:<session>` 可覆盖，`--no-reply` 关闭。异步派发由 watcher 回传（`AWF_PEER_WATCH_TIMEOUT`，默认 3600s）；同一 task+状态幂等，只回发起会话，不误投同项目的其他会话
 - `send` 默认异步，`--wait` 同步；退出码：`0` 成功 / `1` 失败 / `2` 超时
 - 会话保持独立；不要把任务同时派给同一 Worker 的多个客户端绑定
 

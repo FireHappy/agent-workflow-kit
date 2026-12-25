@@ -6,6 +6,7 @@ OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消
 
   awf-peer list [--project DIR] [--client opencode|dsh|codex] [--json]
   awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
+  awf-peer send <client>:<session_id> "任务内容" [--title "新标题"]    # 复用会话时改名
   awf-peer send --worker <name> "任务内容" [--project DIR] [--wait]   # 按优先级选客户端绑定
   awf-peer wait <task_id> [--timeout 600] [--json]
   awf-peer read <client>:<session_id> [--last 5] [--json]
@@ -17,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -29,6 +32,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -120,6 +124,23 @@ def load_task(task_id: str) -> dict:
     return data
 
 
+@contextmanager
+def task_wait_lock(task_id: str):
+    """串行化同一任务的等待与回传，避免主进程和 watcher 重复回投。"""
+    lock_dir = state_home() / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / (re.sub(r"[^\w.-]", "_", task_id) + ".wait.lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def all_tasks() -> list:
     tasks = []
     for path in (state_home() / "tasks").glob("*.json"):
@@ -208,6 +229,26 @@ def detect_caller() -> str:
     return ""
 
 
+def detect_caller_session() -> Optional[dict]:
+    """识别发起本次派发的会话；可用 AWF_PEER_REPLY_TO=<client>:<session_id> 覆盖。"""
+    override = os.environ.get("AWF_PEER_REPLY_TO", "").strip()
+    if override:
+        client, session_id = parse_target(override)
+        return {"client": client, "session_id": session_id}
+    caller = detect_caller()
+    if caller == "opencode":
+        session_id = os.environ.get("OPENCODE_SESSION_ID", "")
+    elif caller == "dsh":
+        session_id = os.environ.get("DSH_SESSION_ID", "")
+    elif caller == "codex":
+        session_id = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID") or ""
+    else:
+        session_id = ""
+    if caller and session_id.strip():
+        return {"client": caller, "session_id": session_id.strip()}
+    return None
+
+
 def client_priority(caller: str) -> list:
     """轻量路由优先级：OpenCode 发起优先 OpenCode，其次 DSH、Codex；
     其他来源（或无法判断）按在线可用的 DSH → OpenCode → Codex 顺序。"""
@@ -243,6 +284,73 @@ def worker_title_matches(session: dict, worker: str) -> bool:
     return False
 
 
+def auto_start_enabled() -> bool:
+    value = os.environ.get("AWF_PEER_AUTOSTART", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def client_start_timeout() -> float:
+    try:
+        return max(0.0, float(os.environ.get("AWF_PEER_START_TIMEOUT", "45")))
+    except ValueError:
+        return 45.0
+
+
+def client_start_command(client: str) -> list:
+    """返回对应客户端的启动命令；可用 AWF_PEER_<CLIENT>_START_CMD 覆盖。"""
+    override = os.environ.get("AWF_PEER_%s_START_CMD" % client.upper(), "").strip()
+    if override:
+        try:
+            return shlex.split(override)
+        except ValueError:
+            return []
+    if client == "opencode":
+        return [opencode_bin(), "service", "start"]
+    if client == "dsh":
+        app = os.environ.get("AWF_DSH_APP") or "/Applications/DeepSeek Harness.app"
+        opener = shutil.which("open")
+        if sys.platform == "darwin" and opener and Path(app).exists():
+            return [opener, "-g", "-a", app]
+    return []
+
+
+def ensure_client_started(client: str, project: str) -> tuple:
+    """启动没在运行的客户端并等它可用；只启动一次，失败时返回可读原因。"""
+    timeout = client_start_timeout()
+    command = client_start_command(client)
+    if not command:
+        return False, f"找不到 {client} 的启动方式（可用 AWF_PEER_{client.upper()}_START_CMD 指定）"
+    try:
+        proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except FileNotFoundError:
+        return False, f"找不到启动命令：{command[0]}"
+    except subprocess.TimeoutExpired:
+        # 启动器本身不退出时继续等就绪（例如前台启动的 GUI 命令）
+        proc = None
+    except OSError as error:
+        return False, f"启动 {client} 失败：{error}"
+    if proc is not None and proc.returncode != 0:
+        detail = short_text((proc.stderr or proc.stdout or "").strip(), 200)
+        return False, f"启动 {client} 失败（退出码 {proc.returncode}）" + ("：" + detail if detail else "")
+    deadline = time.time() + timeout
+    last_error = ""
+    while True:
+        try:
+            if client == "opencode":
+                opencode_list(project, 1)
+                return True, ""
+            if client == "dsh":
+                global _DSH_CACHE
+                _DSH_CACHE = None
+                dsh_list(project, 1)
+                return True, ""
+        except PeerError as error:
+            last_error = str(error)
+        if time.time() >= deadline:
+            return False, f"启动后 {int(timeout)}s 内未就绪：{last_error or '没有可用会话列表'}"
+        time.sleep(1.0)
+
+
 def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
     """按优先级在多个客户端的同项目会话里找匹配的 Worker（标题或 session id）。"""
     caller = detect_caller()
@@ -250,6 +358,7 @@ def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
     self_opencode = os.environ.get("OPENCODE_SESSION_ID") or ""
     warnings = []
     busy_matches = []
+    started_clients = []
     for client in order:
         try:
             if client == "opencode":
@@ -261,8 +370,22 @@ def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
             else:
                 continue
         except PeerError as error:
-            warnings.append(f"{client}: {error}")
-            continue
+            if client not in ("opencode", "dsh") or not auto_start_enabled():
+                warnings.append(f"{client}: {error}")
+                continue
+            started, start_error = ensure_client_started(client, project)
+            if not started:
+                warnings.append(f"{client}: {error}（自动启动失败：{start_error}）")
+                continue
+            started_clients.append(client)
+            try:
+                if client == "opencode":
+                    sessions = opencode_list(project, limit)
+                else:
+                    sessions = dsh_list(project, limit)
+            except PeerError as retry_error:
+                warnings.append(f"{client}: {error}；启动后仍失败：{retry_error}")
+                continue
         matched = [s for s in sessions if worker_title_matches(s, worker)]
         # 避免 OpenCode 当前会话把任务派给自己
         if client == "opencode" and self_opencode:
@@ -279,6 +402,7 @@ def resolve_worker(project: str, worker: str, limit: int = 100) -> dict:
                 "caller": caller,
                 "priority": order,
                 "selected_by": "priority:" + ",".join(order),
+                "auto_started": client if client in started_clients else "",
             }
         busy_matches.extend(matched)
     detail = "；".join(warnings[-3:]) if warnings else ""
@@ -452,6 +576,8 @@ def opencode_list(project: str, limit: int) -> list:
 def opencode_send(task: dict, message: str) -> None:
     project = task["project"]
     sid = task["session_id"]
+    if task.get("title"):
+        opencode_set_title(project, sid, str(task["title"]))
     baseline = ""
     try:
         baseline_msgs = opencode_messages(project, sid, 1)
@@ -469,6 +595,18 @@ def opencode_send(task: dict, message: str) -> None:
         "baseline": {"last_assistant": baseline},
         "status": "running",
     })
+
+
+def opencode_set_title(project: str, session_id: str, title: str) -> None:
+    path = "/api/session/" + urllib.parse.quote(session_id, safe="")
+    try:
+        run_json_command(
+            [opencode_bin(), "api", "patch", path, "--data",
+             json.dumps({"title": title}, ensure_ascii=False)],
+            project, timeout=20,
+        )
+    except PeerError as error:
+        raise PeerError(f"设置 OpenCode 会话标题失败：{error}")
 
 
 def opencode_finalize(task: dict) -> None:
@@ -680,6 +818,9 @@ class DshApi:
         items = (value or {}).get("items") if isinstance(value, dict) else []
         return items if isinstance(items, list) else []
 
+    def rename(self, session_id: str, title: str) -> None:
+        self.rpc("session/rename", {"request": {"sessionId": session_id, "title": title}}, timeout=30)
+
     def page(self, session_id: str, through_seq: int, max_messages: int = 300) -> list:
         value = self.rpc(
             "session/page",
@@ -870,6 +1011,31 @@ def dsh_messages(project: str, session_id: str, last: int = 5) -> list:
     return dsh_messages_from_row(api, row, last)
 
 
+def dsh_ensure_workspace_member(api: DshApi, project: str, session_id: str) -> None:
+    """DSH: a dispatched session must belong to its cwd project's workspace."""
+    value = api.rpc("workspace/create", {"request": {"path": project}}, timeout=30)
+    workspace = value.get("workspace") if isinstance(value, dict) else None
+    if not isinstance(workspace, dict):
+        raise PeerError("DSH workspace/create 未返回工作区")
+    if session_id in (workspace.get("sessionIds") or []):
+        return
+    workspace_id = str(workspace.get("workspaceId") or "")
+    try:
+        api.rpc("workspace/attachSession", {"request": {
+            "workspaceId": workspace_id, "sessionId": session_id,
+        }}, timeout=30)
+    except PeerError as error:
+        raise PeerError(
+            f"DSH 会话 {session_id} 是项目 {project} 的「未分组」会话，不在工作区 {workspace_id} 中；"
+            f"当前 DSH 无法通过 RPC 归组（{error}）。请先在 DSH 中把该会话加入工作区"
+            "（或重启 DSH 让其归组）后再派发。"
+        )
+    value = api.rpc("workspace/create", {"request": {"path": project}}, timeout=30)
+    workspace = value.get("workspace") if isinstance(value, dict) else {}
+    if session_id not in ((workspace or {}).get("sessionIds") or []):
+        raise PeerError(f"DSH 会话 {session_id} 归入工作区 {workspace_id} 后仍未出现在成员列表")
+
+
 def dsh_send(task: dict, message: str) -> None:
     project = task["project"]
     sid = task["session_id"]
@@ -883,6 +1049,9 @@ def dsh_send(task: dict, message: str) -> None:
         raise PeerError(f"DSH 找不到会话：{sid}")
     if not path_in_project(dsh_cwd(row), project):
         raise PeerError(f"DSH 会话 {sid} 不属于项目 {project}")
+    dsh_ensure_workspace_member(api, project, sid)
+    if task.get("title"):
+        api.rename(sid, str(task["title"]))
     projections = row.get("projections") or {}
     baseline_seq = projections.get("asOfSeq") if isinstance(projections, dict) else 0
     baseline_msgs = []
@@ -1250,7 +1419,8 @@ def codex_finalize(task: dict) -> None:
 # 统一任务操作
 # ---------------------------------------------------------------------------
 
-def dispatch(client: str, session_id: str, project: str, message: str) -> dict:
+def dispatch(client: str, session_id: str, project: str, message: str,
+             title: Optional[str] = None) -> dict:
     task = {
         "task_id": new_task_id(),
         "client": client,
@@ -1263,6 +1433,8 @@ def dispatch(client: str, session_id: str, project: str, message: str) -> dict:
         "result": None,
         "error": None,
     }
+    if title:
+        task["title"] = title
     if client == "opencode":
         opencode_send(task, message)
     elif client == "codex":
@@ -1286,7 +1458,7 @@ def refresh_task(task: dict) -> dict:
     return task
 
 
-def wait_task(task: dict, timeout: int) -> tuple:
+def _wait_task_inner(task: dict, timeout: int) -> tuple:
     deadline = time.time() + max(0, timeout)
     if task.get("client") == "dsh":
         status, detail = dsh_wait(task, deadline)
@@ -1312,6 +1484,96 @@ def wait_task(task: dict, timeout: int) -> tuple:
             save_task(task)
             return "timeout", f"等待超时（{timeout}s）：任务已派发，可稍后用 `awf-peer wait {task['task_id']}` 取结果"
         time.sleep(0.5)
+
+
+def build_reply_text(task: dict, status: str, detail: str) -> str:
+    label = {"done": "完成", "error": "失败", "timeout": "超时"}.get(status, status)
+    target = f"{task.get('client')}:{task.get('session_id')}"
+    lines = [f"【awf-peer 自动回传】任务 {task.get('task_id')} {label}（{target}）"]
+    if status == "done":
+        result = str(task.get("result") or detail or "").strip()
+        lines.extend(["", "结果：" + (short_text(result, 4000) if result else "（无输出）")])
+    elif status == "error":
+        lines.extend(["", "错误：" + short_text(str(task.get("error") or detail or "执行失败"), 2000)])
+    else:
+        lines.extend(["", "超时：" + short_text(str(detail or ""), 2000)])
+    lines.extend(["", "（此消息由 awf-peer 自动回传给发起会话；不是新的派发任务，不回环派发。）"])
+    return "\n".join(lines)
+
+
+def _reply_message_id(task_id: str, status: str) -> str:
+    safe = re.sub(r"[^0-9A-Za-z_]", "_", str(task_id))[:40]
+    return f"msg_awf_peer_reply_{safe}_{status}"
+
+
+def send_reply_to_caller(task: dict, reply: dict, text: str, status: str) -> None:
+    """把结果发给精确的发起会话；绝不按项目/标题找「同名会话」。"""
+    client = reply["client"]
+    session_id = reply["session_id"]
+    if client == "dsh":
+        api, _rows = dsh_connect()
+        api.prompt(session_id, text, f"awf-peer-reply-{task['task_id']}-{status}")
+        return
+    if client == "opencode":
+        body = {"id": _reply_message_id(task["task_id"], status), "text": text}
+        endpoint = "/api/session/" + urllib.parse.quote(session_id, safe="") + "/prompt"
+        run_json_command(
+            [opencode_bin(), "api", "post", endpoint, "--data", json.dumps(body, ensure_ascii=False)],
+            task.get("project") or os.getcwd(),
+            timeout=30,
+        )
+        return
+    if client == "codex":
+        codex_session_path(session_id)  # 先确认精确会话存在
+        log_path = str(state_home() / "logs" / (task["task_id"] + ".reply.log"))
+        rc_path = str(state_home() / "logs" / (task["task_id"] + ".reply.rc"))
+        args = [codex_bin(), "exec", "resume", "--json", "--all", session_id, text]
+        reply["delivery"] = "codex-resume"
+        reply["reply_pid"] = spawn_tracked(args, task.get("project") or os.getcwd(), log_path, rc_path)
+        return
+    raise PeerError(f"不支持的客户端：{client}")
+
+
+def deliver_reply(task: dict, status: str, detail: str) -> None:
+    """任务进入终态（done/error/timeout）时回投发起会话；同一状态只成功发一次。"""
+    reply = task.get("reply")
+    if not isinstance(reply, dict) or not reply.get("client") or not reply.get("session_id"):
+        return
+    if status not in ("done", "error", "timeout"):
+        return
+    sent = reply.get("sent_statuses")
+    if not isinstance(sent, list):
+        sent = []
+    if status in sent:
+        return
+    text = build_reply_text(task, status, detail)
+    try:
+        send_reply_to_caller(task, reply, text, status)
+    except PeerError as error:
+        reply["last_error"] = str(error)
+        reply["last_attempt_status"] = status
+        return
+    sent.append(status)
+    reply["sent_statuses"] = sent
+    reply["sent_at"] = now_ms()
+    reply["last_attempt_status"] = status
+    reply.pop("last_error", None)
+
+
+def wait_task(task: dict, timeout: int) -> tuple:
+    with task_wait_lock(task["task_id"]):
+        # 以磁盘上的最新记录为准：watcher 或另一次 wait 可能刚刚推进了状态/回传标记。
+        fresh = load_task(task["task_id"])
+        if fresh.get("status") in ("done", "error"):
+            status = fresh["status"]
+            detail = str(fresh.get("result") or fresh.get("error") or "")
+        else:
+            status, detail = _wait_task_inner(fresh, timeout)
+        deliver_reply(fresh, status, detail)
+        save_task(fresh)
+        task.clear()
+        task.update(fresh)
+    return status, detail
 
 
 def task_view(task: dict) -> dict:
@@ -1402,6 +1664,36 @@ def cmd_read(args) -> int:
     return 0
 
 
+def spawn_reply_watcher(task_id: str) -> None:
+    """异步派发时起一个脱离会话的轻量 watcher，终态后主动回传结果。"""
+    try:
+        timeout = int(os.environ.get("AWF_PEER_WATCH_TIMEOUT", "3600") or "3600")
+    except ValueError:
+        timeout = 3600
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "_watch", task_id, "--timeout", str(timeout)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as error:
+        print(f"awf-peer: warning: 无法启动结果回传 watcher：{error}", file=sys.stderr)
+
+
+def cmd_watch(args) -> int:
+    """内部命令：等待任务终态并把结果回传给发起会话（不回环派发）。"""
+    try:
+        task = load_task(args.task_id)
+        wait_task(task, args.timeout)
+    except PeerError as error:
+        print("awf-peer watcher: " + str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_send(args) -> int:
     project = normalize_project(args.project)
     selected = None
@@ -1420,10 +1712,26 @@ def cmd_send(args) -> int:
         message = sys.stdin.read().strip()
     if not message:
         raise PeerError("任务内容不能为空（传文本，或用 `-` 从 stdin 读取）")
-    task = dispatch(client, session_id, project, message)
+    reply_target = None
+    if not args.no_reply:
+        try:
+            if args.reply_to:
+                reply_client, reply_session = parse_target(args.reply_to)
+                reply_target = {"client": reply_client, "session_id": reply_session}
+            else:
+                reply_target = detect_caller_session()
+        except PeerError as error:
+            raise PeerError(f"回传目标无效：{error}")
+    task = dispatch(client, session_id, project, message, args.title)
     if selected:
         task["worker"] = args.worker
         task["selected_by"] = selected.get("selected_by")
+        if selected.get("auto_started"):
+            task["auto_started"] = selected["auto_started"]
+    if reply_target:
+        task["reply"] = dict(reply_target)
+        task["reply"]["state"] = "pending"
+    if selected or reply_target:
         save_task(task)
     if args.wait:
         status, detail = wait_task(task, args.timeout)
@@ -1445,7 +1753,11 @@ def cmd_send(args) -> int:
         print(f"dispatched: {task['task_id']}")
         print(f"target: {client}:{session_id}")
         print(f"status: {task.get('status')}")
+        if task.get("reply"):
+            print(f"reply-to: {task['reply']['client']}:{task['reply']['session_id']}")
         print(f"wait: awf-peer wait {task['task_id']} --timeout {args.timeout}")
+    if task.get("reply"):
+        spawn_reply_watcher(task["task_id"])
     return 0
 
 
@@ -1525,6 +1837,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--project", help="项目目录（默认当前目录/git 根）")
     p_send.add_argument("--wait", action="store_true", help="等待任务完成并输出结果")
     p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
+    p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
+    p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
+    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode；Codex 无标题概念）")
     p_send.add_argument("--json", action="store_true")
     p_send.set_defaults(func=cmd_send)
 
@@ -1546,6 +1861,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--limit", type=int, default=20)
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
+
+    p_watch = sub.add_parser("_watch", help=argparse.SUPPRESS)
+    p_watch.add_argument("task_id")
+    p_watch.add_argument("--timeout", type=int, default=3600)
+    p_watch.set_defaults(func=cmd_watch)
     return parser
 
 

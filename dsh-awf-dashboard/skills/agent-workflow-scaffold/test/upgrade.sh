@@ -20,6 +20,7 @@
 # 隔离：DSH_AGENTS_HOME 重定向到临时目录，不触碰真实 ~/.agents，可重跑。
 # 用法：bash test/upgrade.sh
 set -eu
+export AWF_PROJECT_SYNC=0   # 测试用临时工会：不要同步到真实 DSH/OpenCode/Codex
 
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 # v1.8.0（DEV-218）：技能/CLI/模板唯一源 = dsh-awf-dashboard/skills/agent-workflow-scaffold/

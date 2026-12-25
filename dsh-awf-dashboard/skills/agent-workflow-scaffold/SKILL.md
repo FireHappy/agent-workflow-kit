@@ -49,6 +49,7 @@ metrics: init_success_rate, route_record_rate, check_failure_rate, user_reminder
    「工会」是工作流注册表的正式名称，指 `~/.agents/projects.tsv` + `~/.agents/AGENTS.md` 的全局项目索引。
    `awf init` 会把项目写入工会（`~/.agents/projects.tsv` 与 `~/.agents/AGENTS.md` 的受控区块）；
    `awf bootstrap` 在项目已登记时自动刷新路径与别名（仓库移动/改名后无需手工处理）。
+   登记后会同时自动运行 `awf sync-projects`，把工会项目补齐到本机可用的 Agent 项目目录/工作区：DSH 工作区、OpenCode 项目表、Codex（`state_5.sqlite` 的 `projects` + `project_roots`、`config.toml`，兼容 `.codex-global-state.json`）、Claude Code（`~/.claude.json` + `~/.claude/projects` 目录）。只增不删、幂等，不改已有工作区/会话；客户端未安装、未运行或没有存储时跳过并提示原因。`AWF_PROJECT_SYNC=0` 可关闭自动同步，`awf sync-projects [--only dsh|opencode|codex|claude] [--json]` 可手动重跑。
 
    - 不希望写入：`awf init ... --no-register` 或设置 `AWF_NO_REGISTER=1`
    - 团队项目不想把本机私有工作流提交到共享仓库：`awf init ... --gitignore`（或存量项目运行 `./agent-workflow/bin/awf gitignore` 补忽略），把 `/agent-workflow/`、`/AGENTS.md`、`/CLAUDE.md` 写进项目 `.gitignore`（幂等）。**忽略只影响入库/上传，不影响启用**——工作流照常启用，账本、校验与派发照常执行，不得据此跳过流程。
@@ -86,6 +87,7 @@ agent-workflow/
 - [ ] AGENTS.md 入口含“派发”路由 → 技能 `agent-dispatch/SKILL.md`
 - [ ] 入口含“任务路由”：有团队能力时优先派发，无则单会话
 - [ ] 需要跨项目发现时，`awf projects` 能列出新项目，`awf find <别名>` 能返回路径
+- [ ] 初始化/登记后，本机已运行的 DSH 工作区 / OpenCode 项目表 / Codex / Claude Code 能看到新项目（未安装或未运行的客户端跳过）
 
 ## 流程手册（技能内置，v1.2.0 骨架化）
 

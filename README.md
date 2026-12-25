@@ -100,6 +100,10 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 - **已有常驻 Worker / 会话优先**：`~/.agents/skills/agent-dispatch/scripts/awf-peer`
   - `list --project .` 列出当前项目在 OpenCode / DSH / Codex 的会话与状态
   - `send --worker <名称> "任务"` 按 Worker 标题/session id 匹配并自动选空闲绑定：OpenCode 来源 OpenCode→DSH→Codex；DSH 来源 DSH→OpenCode→Codex；**Codex 最低**
+  - 目标客户端没开时，`send --worker` 会自动启动 DSH / OpenCode 并等它就绪后继续按优先级查找；`AWF_PEER_AUTOSTART=0` 可关闭，`AWF_PEER_START_TIMEOUT`（默认 45s）调就绪等待，`list` 不会启动客户端
+  - `send --title "<新标题>"` 在复用已有会话时、发 prompt 之前先更新会话标题（DSH 用 `session/rename` RPC，OpenCode 用 API）；Codex 没有标题概念。给常驻 Worker 用「任务用途」作标题，后续按标题找 Worker 才不会认错
+  - DSH 会话还必须属于 `--project` 对应的 DSH 项目工作区：`awf-peer` 先 `workspace/create` 校验，不属同一工作区时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错且不发送 prompt（不会直接改运行中的 `workspace.json`）
+  - `send` 默认在任务完成/失败/超时后把结果（task_id、状态、摘要）回传到发起会话；`--reply-to <client>:<session>` 可指定，`--no-reply` 关闭；异步派发也会自动回传，同一状态不重复
   - `wait <task_id>` 取结果、`read` 读最近消息、`status` 看派发任务
 - **没有常驻 Worker 时**：同目录一次性 CLI
   - `claude-run -C <目标目录>`（默认只读，写需 `--write`）
@@ -113,8 +117,13 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 
 `awf init` 默认把项目登记到工会：写入 `~/.agents/projects.tsv`，并生成 `~/.agents/AGENTS.md`（用户级上下文，DSH 在任何会话都会注入）。
 
+登记后会自动把工会里的项目补齐到本机各 Agent 的项目目录/工作区：DSH 工作区（运行中走 Web RPC；否则写其 `workspace.json`）、OpenCode 项目表（API）、Codex（`state_5.sqlite` 的 `projects` + `project_roots`，`config.toml` 的 `[projects."<path>"]` 信任条目，并兼容补 `.codex-global-state.json`）与 Claude Code（`~/.claude.json` 的 `projects` 与 `~/.claude/projects` 项目目录）。只增不删、幂等、不破坏已有工作区/会话；客户端未安装、未运行或没有存储文件时跳过并提示。`AWF_PROJECT_SYNC=0` 关闭自动同步，`awf sync-projects [--only dsh|opencode|codex|claude] [--json]` 可手动重跑。
+
+这层映射就是「工会项目 → 各客户端工作区」：工会是唯一事实源，客户端里已有但工会没有的项目不反向导入，也不删除。DSH 的项目工作区与旧会话是否属于同一工作区是两回事——`sync-projects` 只补项目工作区，`awf-peer send` 的目标会话若没有归入该工作区仍会被拒绝（见「派发」一节）。
+
 ```bash
 awf register              # 手工补登记
+awf sync-projects         # 手动把工会项目同步到客户端项目目录/工作区
 awf projects              # 列出项目
 awf find 系统组件          # 别名 → 路径
 ```
