@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-workflow/blocked-report.schema.json",
+  "title": "Worker 标准 [阻塞] 报告",
+  "description": "Worker 遇需求不清/依赖冲突/权限/方案取舍时，按此格式回报 Manager，由 Manager 协调；不得自行派发、协调其他 Worker 或自改范围/优先级。人读模板见 blocked-report.template.md。",
+  "type": "object",
+  "required": [
+    "kind",
+    "task",
+    "blocker_type",
+    "summary",
+    "facts",
+    "attempted",
+    "ask_manager",
+    "impact",
+    "reported_to"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "const": "blocked"
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "description": "目标项目任务 ID / 票据 / worktree 分支"
+    },
+    "blocker_type": {
+      "enum": ["需求不清", "依赖冲突", "权限", "方案取舍", "其他"]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "一句话阻塞点（对应 [阻塞] 标题行）"
+    },
+    "facts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "证据：命令 / 输出 / 文件:行号 / 链接"
+    },
+    "attempted": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "已做过什么、为什么走不通"
+    },
+    "ask_manager": {
+      "type": "string",
+      "minLength": 1,
+      "description": "需要 Manager 协调什么：要谁决定什么 / 需要什么资源"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["option", "tradeoff"],
+        "additionalProperties": false,
+        "properties": {
+          "option": { "type": "string", "minLength": 1 },
+          "tradeoff": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "impact": {
+      "type": "string",
+      "minLength": 1,
+      "description": "不处理会卡住什么、时间敏感度"
+    },
+    "reported_to": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Manager 会话 / caller（回报对象）"
+    },
+    "trigger_id": {
+      "type": "string",
+      "description": "Trigger Worker 异常阻塞时附带的触发 ID"
+    }
+  }
+}

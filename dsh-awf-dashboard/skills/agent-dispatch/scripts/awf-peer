@@ -54,6 +54,8 @@ import urllib.request
 
 VERSION = "0.1.0"
 CLIENTS = ("opencode", "dsh", "codex", "claude")
+ROLE_VALUES = ("manager", "worker", "trigger")
+ROLE_DEFAULT = "worker"
 # 适配层：规则对所有客户端一致，能力差异只在这里声明。
 # 能力缺口的处理方式是明确报错/探测，不能静默忽略（例如 Codex 没有会话标题）。
 CLIENT_CAPABILITIES = {
@@ -302,6 +304,125 @@ def normalize_project(value: Optional[str]) -> str:
     except (OSError, subprocess.SubprocessError):
         pass
     return str(resolved)
+
+
+def project_yaml_value(project: str, key: str) -> str:
+    """读 project.yaml 扁平 `key: value` 的首个非空值（与 awf 的 yaml_get 同语义）。"""
+    path = Path(project) / "agent-workflow" / "project.yaml"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        if line.startswith(key + ":"):
+            value = line[len(key) + 1:].strip()
+            if value:
+                return value
+    return ""
+
+
+def project_worker_role(project: str) -> str:
+    """角色类型（DEV-263）：未填默认 worker；非法值原样返回，供校验提示。"""
+    raw = project_yaml_value(project, "worker_role").strip().lower()
+    return raw or ROLE_DEFAULT
+
+
+def project_reports_to(project: str) -> str:
+    raw = project_yaml_value(project, "reports_to").strip().lower()
+    return raw or "manager"
+
+
+def caller_workflow_root(start: Optional[str] = None) -> Optional[str]:
+    """发起方项目根：从 cwd 向上找 agent-workflow/project.yaml（不用 --project 的目标）。"""
+    try:
+        cur = Path(start or os.getcwd()).resolve()
+    except OSError:
+        return None
+    for candidate in (cur, *cur.parents):
+        if (candidate / "agent-workflow" / "project.yaml").is_file():
+            return str(candidate)
+    return None
+
+
+ROLE_DESCRIPTIONS = {
+    "manager": "Manager（调度方）：唯一可派发/协调/改派/改优先级；不做具体开发（自执行需审批）",
+    "worker": "Worker：只接单开发、验证、按回执格式回报 Manager；不派发、不协调其他 Worker、不自改范围/优先级",
+    "trigger": "Trigger Worker：监听触发源、校验去重后只向 Manager 提交任务提案；不做开发、不派发、不改优先级/范围",
+}
+
+
+def role_dispatch_gate(project: str, report: bool) -> None:
+    """DEV-263：Manager 唯一派发；Worker/Trigger 只可 --report 向 Manager 项目回报。"""
+    gate = os.environ.get("AWF_PEER_ROLE_GATE", "1").strip().lower()
+    if gate in ("0", "off", "false", "no"):
+        print("awf-peer: 警告：AWF_PEER_ROLE_GATE=off，已跳过角色校验（DEV-263）", file=sys.stderr)
+        return
+    caller = caller_workflow_root()
+    caller_role = project_worker_role(caller) if caller else ROLE_DEFAULT
+    if caller_role == "manager":
+        return
+    reference = "~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md"
+    if caller_role not in ROLE_VALUES:
+        raise PeerError(
+            f"角色校验失败：发起项目 {caller} 的 worker_role={caller_role} 非法（只允许 manager|worker|trigger）。"
+            f" 修复 agent-workflow/project.yaml 后重试；角色说明见 {reference}"
+        )
+    if report and project_worker_role(project) == "manager":
+        return
+    if report:
+        raise PeerError(
+            "角色校验：--report 只能向 worker_role: manager 的项目回报，"
+            f"当前 --project {project} 的角色是 {project_worker_role(project)}。"
+            " 请把 --project 指向 Manager 项目（agent-manager）再回报。"
+        )
+    who = "Worker" if caller_role == "worker" else "Trigger Worker"
+    duty = (
+        "只负责接单开发、验证、按回执格式回报 Manager"
+        if caller_role == "worker"
+        else "只负责监听触发源、校验去重并向 Manager 提交任务提案"
+    )
+    hint = (
+        "遇需求不清/依赖冲突/权限/方案取舍：按标准 [阻塞] 报告回报 Manager；"
+        if caller_role == "worker"
+        else "校验去重后按 Trigger 提案格式（references/trigger-proposal.schema.json）上报 Manager；"
+    )
+    raise PeerError(
+        f"角色校验拒绝派发：发起项目（{caller or os.getcwd()}）worker_role={caller_role}（{who}）。"
+        " Manager 是唯一可派发/协调/改派/改优先级的角色，"
+        f"{who} {duty}，不派发、不协调其他 Worker、不自改范围/优先级。"
+        f" {hint}回报用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> \"…\"`；"
+        "角色与模板见 " + reference + "。"
+        " 若本项目确为 Manager：在 agent-workflow/project.yaml 写 worker_role: manager。"
+    )
+
+
+def cmd_role(args) -> int:
+    project = normalize_project(args.project)
+    role = project_worker_role(project)
+    reports_to = project_reports_to(project)
+    caller = caller_workflow_root()
+    caller_role = project_worker_role(caller) if caller else ROLE_DEFAULT
+    valid = role in ROLE_VALUES
+    payload = {
+        "project": project,
+        "worker_role": role,
+        "reports_to": reports_to,
+        "valid": valid,
+        "description": ROLE_DESCRIPTIONS.get(role, f"未知角色：{role}（只允许 manager|worker|trigger）"),
+        "caller_project": caller,
+        "caller_worker_role": caller_role,
+        "dispatch_allowed": caller_role == "manager",
+        "report_allowed": caller_role in ROLE_VALUES and caller_role != "manager" and valid and role == "manager",
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"worker_role: {role}" + ("" if valid else "（非法，只允许 manager|worker|trigger）"))
+        print(f"reports_to: {reports_to}")
+        print(f"project: {project}")
+        print(f"description: {payload['description']}")
+        print(f"dispatch_allowed: {'yes' if payload['dispatch_allowed'] else 'no'}（发起方 cwd 项目角色={caller_role}）")
+    return 0 if valid else 1
 
 
 def path_in_project(cwd: Optional[str], project: str) -> bool:
@@ -4174,6 +4295,7 @@ def cmd_send(args) -> int:
     project = normalize_project(args.project)
     if args.title is not None and not str(args.title).strip():
         raise PeerError("--title 不能为空；不修改标题请去掉 --title")
+    role_dispatch_gate(project, bool(getattr(args, "report", False)))
     if not args.no_reply:
         try:
             if args.reply_to:
@@ -4505,6 +4627,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
+    p_send.add_argument("--report", action="store_true",
+                        help="Worker/Trigger 向 Manager 项目回报（不是派发）：--project 必须指向 worker_role: manager 的项目；"
+                             "非 manager 角色的其它 send 会被角色校验拒绝（DEV-263）")
     p_send.add_argument("--title", help="仅 --worker / --pool 向 Worker 派发时更新会话标题；回执/回复不得传")
     p_send.add_argument("--ticket", help="票据/目标项目任务号（如 DEV-264）：同票据在途去重，status 与回执展示")
     p_send.add_argument("--ttl", help="任务存活秒数，或 30s / 10m / 2h / 1d；到期未完成自动标 expired")
@@ -4532,6 +4657,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_receipt.add_argument("--anchor", metavar="FILE", help="写回 markdown 锚点文件的 awf:receipt 区块（无则追加）")
     p_receipt.add_argument("--json", action="store_true")
     p_receipt.set_defaults(func=cmd_receipt)
+    p_role = sub.add_parser("role", help="查看项目 worker_role 角色类型、描述与派发权限（DEV-263）")
+    p_role.add_argument("--project", help="项目目录（默认当前目录/git 根）")
+    p_role.add_argument("--json", action="store_true")
+    p_role.set_defaults(func=cmd_role)
 
     p_wait = sub.add_parser("wait", help="等待已派发任务完成并取结果")
     p_wait.add_argument("task_id")

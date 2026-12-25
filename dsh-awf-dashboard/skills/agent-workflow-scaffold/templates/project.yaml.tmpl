@@ -15,6 +15,18 @@ stack: {{STACK}}
 # 填写示例：role: 负责生成/校验 agent 工作流脚手架，管理任务账本
 role: {{ROLE}}
 
+# worker_role: 角色类型（DEV-263）—— manager | worker | trigger；不填默认 worker（存量项目兼容）。
+#   manager：调度方，唯一可派发/协调/改派/改优先级；不做具体开发（自执行需审批）。
+#   worker ：只接单开发/验证/按回执格式回报 Manager；遇阻按 [阻塞] 报告回报 Manager，不派发不协调。
+#   trigger：Trigger Worker，只监听触发源、校验去重后向 Manager 提交任务提案；不做开发、不派发。
+# 详见 references/role-protocol.md。三个示例：
+#   agent-manager  → worker_role: manager
+#   default-worker → worker_role: worker
+#   trigger-worker → worker_role: trigger   （两者均可加 reports_to: manager）
+worker_role: {{WORKER_ROLE}}
+# reports_to: 可选回报对象（默认 manager；worker/trigger 的阻塞报告与任务提案只回报 Manager）
+reports_to: {{REPORTS_TO}}
+
 # 校验命令（留空表示暂未配置）
 gate: {{GATE}}
 compile: {{COMPILE}}

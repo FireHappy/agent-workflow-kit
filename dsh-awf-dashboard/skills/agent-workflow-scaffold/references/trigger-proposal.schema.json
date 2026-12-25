@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-workflow/trigger-proposal.schema.json",
+  "title": "Trigger Worker 任务提案",
+  "description": "Trigger Worker 校验、去重/幂等、防抖/限流后向 Manager 提交的标准化任务提案。提案字段中的目标项目 / 验收 / 优先级仅为建议，由 Manager 决策是否派发；Trigger Worker 不做开发、不直接派活、不改优先级/范围。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "trigger_id",
+    "source",
+    "raw_content",
+    "occurred_at",
+    "dedupe_key",
+    "validation",
+    "suggestion",
+    "expected_response_by"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "trigger_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{2,}$",
+      "description": "触发 ID：同一次触发唯一，也是幂等键"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "object",
+      "required": ["type", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": ["cron", "im", "dingtalk", "alert", "webhook", "ci", "pr", "file", "patrol", "other"],
+          "description": "触发来源类型"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "来源名称 / 触发源配置标识"
+        },
+        "ref": {
+          "type": "string",
+          "description": "原始链接 / 事件 ID"
+        }
+      }
+    },
+    "raw_content": {
+      "type": "string",
+      "minLength": 1,
+      "description": "来源与原始内容（原文；敏感信息可脱敏并附注）"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "事件发生时间（ISO 8601）"
+    },
+    "triggered_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Trigger Worker 实际收到 / 处理的时间（ISO 8601）"
+    },
+    "dedupe_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "去重键：同键在窗口内只提交一次"
+    },
+    "dedupe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "window_seconds": { "type": "integer", "minimum": 0 },
+        "occurrences": { "type": "integer", "minimum": 1 },
+        "suppressed_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "required": ["passed", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "校验记录（每条一行）"
+        }
+      }
+    },
+    "suggestion": {
+      "type": "object",
+      "description": "仅为建议；Manager 决策是否采纳/派发",
+      "required": ["target_project", "acceptance_criteria", "priority", "rationale"],
+      "additionalProperties": false,
+      "properties": {
+        "target_project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "建议目标项目（ke 为工会项目 ID / 别名；仅建议）"
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "建议验收标准（仅建议）"
+        },
+        "priority": {
+          "enum": ["P0", "P1", "P2", "P3"],
+          "description": "建议优先级（仅建议；Trigger Worker 不改优先级）"
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "expected_response_by": {
+      "type": "string",
+      "format": "date-time",
+      "description": "期望 Manager 响应时限（ISO 8601 截止时间）"
+    },
+    "status": {
+      "const": "proposed",
+      "description": "固定 proposed：等待 Manager 决策"
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}

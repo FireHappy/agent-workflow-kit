@@ -69,6 +69,27 @@ project_role() {
   fi
 }
 
+# 角色类型（DEV-263）：project.yaml 的 worker_role: manager|worker|trigger。
+# 未填/空值 → worker（存量项目兼容）；非法值原样返回，由 awf check 报 FAIL。
+project_worker_role() {
+  local y="$1/agent-workflow/project.yaml" r=""
+  if [ -f "$y" ]; then
+    r="$(yaml_get worker_role "$y")"
+  fi
+  r="$(printf '%s' "$r" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ -z "$r" ]; then printf 'worker\n'; else printf '%s\n' "$r"; fi
+}
+
+# 回报对象（DEV-263）：project.yaml 可选的 reports_to；未填默认 manager。
+project_reports_to() {
+  local y="$1/agent-workflow/project.yaml" r=""
+  if [ -f "$y" ]; then
+    r="$(yaml_get reports_to "$y")"
+  fi
+  r="$(printf '%s' "$r" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ -z "$r" ]; then printf 'manager\n'; else printf '%s\n' "$r"; fi
+}
+
 # 版本锚点路径（DEV-076 方案 B / DEV-145）：读目标 project.yaml 的 version_file，
 # 默认仓库根 VERSION（未配置的项目行为不变，向后兼容）。
 # 锚点必须放在 clang 头文件搜索路径（如 Bee 的 -I"."）之外；否则在 macOS 大小写
@@ -99,10 +120,18 @@ awf — agent workflow framework
 
 用法:
   awf init [目录] [--name 名称] [--id 标识] [--purpose 一句话] [--role 能力自述] [--stack 类型]
+           [--worker-role manager|worker|trigger] [--reports-to manager]
            [--keep-docs] [--force] [--gitignore]
       在目标目录生成 agent-workflow/ 框架与仓库根 AGENTS.md。
       --role 能力自述（一句话）写入 project.yaml 的 role 字段作为 worker 名牌，
              init 即带能力定义；缺省保留空 role 键，可稍后在 project.yaml 补充。
+      --worker-role manager|worker|trigger
+             角色类型（DEV-263）：manager=调度方，唯一可派发/协调/改派/改优先级；
+             worker=只接单开发、验证、按回执格式回报 Manager（默认）；
+             trigger=Trigger Worker，监听触发源并只向 Manager 提交任务提案。
+             不填默认 worker；存量项目未填同样视作 worker。
+      --reports-to manager
+             可选回报对象（默认 manager）。详见 references/role-protocol.md。
       --keep-docs  已存在的 README.md 与旧 workflows/*.md 不覆盖（迁移旧项目用）。
       --no-register 不写入工会（全局项目索引；默认自动登记，便于跨项目检索）。
       --gitignore  把本机私有工作流写入目标 .gitignore（/agent-workflow/、
@@ -197,11 +226,13 @@ awf — agent workflow framework
       只测一个客户端可重复 --only；--json 输出结构化结果。
 
   awf projects
-      打印已登记的项目（别名 → 路径 → 角色；角色来自各项目 project.yaml 的
-      role 字段即 worker 名牌，缺省回退到 name）。
+      打印已登记的项目（项目ID → 别名 → 路径 → 角色类型 → 角色描述；角色类型取
+      project.yaml 的 worker_role，未填默认 worker；角色描述来自 role 字段即
+      worker 名牌，缺省回退到 name）。
 
   awf find <别名|ID>
-      按别名或 ID 查找项目路径；输出 `id\t路径\t角色`（角色缺省回退 name）。
+      按别名或 ID 查找项目路径；输出 `id\t路径\t角色\t角色类型`（角色缺省回退
+      name；角色类型取 worker_role，缺省 worker）。
 
   awf release-prep <X.Y.Z> [--root 目录] [--dry-run]
       一键发版装配：先检测生成副本漂移（bin/awf /
@@ -267,6 +298,8 @@ render() {
     -v v_name="$P_NAME" \
     -v v_purpose="$P_PURPOSE" \
     -v v_role="$P_ROLE" \
+    -v v_worker_role="$P_WORKER_ROLE" \
+    -v v_reports_to="$P_REPORTS_TO" \
     -v v_aliases="$P_ALIASES" \
     -v v_stack="$P_STACK" \
     -v v_gate="$P_GATE" \
@@ -291,6 +324,8 @@ render() {
       l = rep(l, "{{NAME}}", v_name)
       l = rep(l, "{{PURPOSE}}", v_purpose)
       l = rep(l, "{{ROLE}}", v_role)
+      l = rep(l, "{{WORKER_ROLE}}", v_worker_role)
+      l = rep(l, "{{REPORTS_TO}}", v_reports_to)
       l = rep(l, "{{ALIASES}}", v_aliases)
       l = rep(l, "{{STACK}}", v_stack)
       l = rep(l, "{{GATE}}", v_gate)
@@ -321,6 +356,8 @@ load_project() {
   P_SCOPES="$(yaml_get scopes "$f")"
   P_SERIALIZED="$(yaml_get serialized "$f")"
   P_ROLE="$(yaml_get role "$f")"
+  P_WORKER_ROLE="$(yaml_get worker_role "$f")"
+  P_REPORTS_TO="$(yaml_get reports_to "$f")"
 
   [ -n "$P_ID" ] || die "$f 缺少 id"
   [ -n "$P_NAME" ] || die "$f 缺少 name"
@@ -332,6 +369,8 @@ load_project() {
   [ -n "$P_COMPILE" ] || P_COMPILE="（未配置，见 agent-workflow/project.yaml）"
   [ -n "$P_TEST" ] || P_TEST="（未配置，见 agent-workflow/project.yaml）"
   [ -n "$P_SCOPES" ] || P_SCOPES="主工程(.)"
+  [ -n "$P_WORKER_ROLE" ] || P_WORKER_ROLE="worker"
+  [ -n "$P_REPORTS_TO" ] || P_REPORTS_TO="manager"
   [ -n "$P_SERIALIZED" ] || P_SERIALIZED="无"
 
   tpl="$(dirname "$f")/templates/AGENTS.md.tmpl"
@@ -989,7 +1028,7 @@ check_growth_hints() {
 }
 
 cmd_init() {
-  local target="." name="" id="" purpose="" role="" stack="" force=0 keep_docs=0 no_register=0 gitignore=0
+  local target="." name="" id="" purpose="" role="" stack="" worker_role="" reports_to="" force=0 keep_docs=0 no_register=0 gitignore=0
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1001,6 +1040,10 @@ cmd_init() {
       --purpose=*) purpose="${1#*=}"; shift ;;
       --role)    role="$2"; shift 2 ;;
       --role=*)  role="${1#*=}"; shift ;;
+      --worker-role) worker_role="$2"; shift 2 ;;
+      --worker-role=*) worker_role="${1#*=}"; shift ;;
+      --reports-to) reports_to="$2"; shift 2 ;;
+      --reports-to=*) reports_to="${1#*=}"; shift ;;
       --stack)   stack="$2"; shift 2 ;;
       --stack=*) stack="${1#*=}"; shift ;;
       --keep-docs) keep_docs=1; shift ;;
@@ -1012,6 +1055,16 @@ cmd_init() {
       *)         target="$1"; shift ;;
     esac
   done
+
+  case "$worker_role" in
+    ""|worker) worker_role="worker" ;;
+    manager|trigger) ;;
+    *) die "--worker-role 只支持 manager|worker|trigger（当前：${worker_role}）" ;;
+  esac
+  [ -n "$reports_to" ] || reports_to="manager"
+  if [ "$reports_to" != "manager" ]; then
+    die "--reports-to 目前只支持 manager（当前：${reports_to}）"
+  fi
 
   # DEV-184 技能化：模板检查改为要求 AGENTS.md.tmpl 存在（workflows/ 已退役，细节在技能）
   if [ ! -f "$TPL_DIR/README.md" ] || [ ! -f "$TPL_DIR/AGENTS.md.tmpl" ]; then
@@ -1083,6 +1136,8 @@ cmd_init() {
   P_NAME="$name"
   P_PURPOSE="$purpose"
   P_ROLE="$role"
+  P_WORKER_ROLE="$worker_role"
+  P_REPORTS_TO="$reports_to"
   P_ALIASES="$name"
   P_STACK="$stack"
   P_GATE="./agent-workflow/check_workflow.sh"
@@ -1789,6 +1844,21 @@ agent-workflow/tasks/docs/done/README.md
     say "      → 运行 ~/.agents/skills/agent-workflow-scaffold/bin/awf bootstrap"
     fails=$((fails + 1))
   fi
+
+  # DEV-263：角色元数据（worker_role / reports_to）。未填 worker_role → worker 兼容。
+  local wrole rto
+  wrole="$(project_worker_role "$root")"
+  case "$wrole" in
+    manager|worker|trigger) say "ok    角色类型 worker_role=$wrole" ;;
+    *) say "FAIL  角色类型 worker_role 非法：${wrole}（只允许 manager|worker|trigger，见 references/role-protocol.md）"
+       fails=$((fails + 1)) ;;
+  esac
+  rto="$(project_reports_to "$root")"
+  case "$rto" in
+    manager) say "ok    回报对象 reports_to=$rto" ;;
+    *) say "FAIL  回报对象 reports_to 非法：${rto}（目前只允许 manager）"
+       fails=$((fails + 1)) ;;
+  esac
 
   # F6：生成副本漂移（kit 形态：项目根同时有 bin/awf 与 templates/）
   local drift_out drift_n
@@ -2636,13 +2706,14 @@ write_registry_index() {
   mkdir -p "$AGENTS_HOME"
   {
     printf '## 工会（awf 生成，勿手改）\n\n'
-    printf '| 项目ID | 别名 | 路径 | 入口 |\n'
-    printf '|--------|------|------|------|\n'
+    printf '| 项目ID | 别名 | 路径 | 角色类型 | 入口 |\n'
+    printf '|--------|------|------|----------|------|\n'
     while IFS='|' read -r rid ralias rpath rentry; do
       [ -n "$(trim "$rid")" ] || continue
       case "$(trim "$rid")" in \#*) continue ;; esac
-      printf '| %s | %s | %s | %s |\n' \
-        "$(trim "$rid")" "$(trim "$ralias")" "$(trim "$rpath")" "$(trim "$rentry")"
+      printf '| %s | %s | %s | %s | %s |\n' \
+        "$(trim "$rid")" "$(trim "$ralias")" "$(trim "$rpath")" \
+        "$(project_worker_role "$(trim "$rpath")")" "$(trim "$rentry")"
     done < "$REGISTRY"
     printf '\n## 命中后\n\n'
     printf '1. 切到表中路径，读该仓库的 `AGENTS.md`\n'
@@ -2768,18 +2839,20 @@ cmd_register() {
   else
     say "提示：可在此项目 project.yaml 添加 role 字段作为 worker 名牌（一句话自述；router 检索工会时可见）"
   fi
+  say "已登记角色类型：$(project_worker_role "$root")（reports_to: $(project_reports_to "$root")）"
 }
 
 cmd_projects() {
   [ -f "$REGISTRY" ] || die "尚未登记任何项目（在项目内运行 $HOME/.agents/skills/agent-workflow-scaffold/bin/awf register）"
-  printf '| 项目ID | 别名 | 路径 | 角色 |\n|--------|------|------|------|\n'
-  local rid ralias rpath rentry rp role
+  printf '| 项目ID | 别名 | 路径 | 角色类型 | 角色描述 |\n|--------|------|------|----------|----------|\n'
+  local rid ralias rpath rentry rp role wrole
   while IFS='|' read -r rid ralias rpath rentry; do
     [ -n "$(trim "$rid")" ] || continue
     case "$(trim "$rid")" in \#*) continue ;; esac
     rp="$(trim "$rpath")"
     role="$(project_role "$rp")"
-    printf '| %s | %s | %s | %s |\n' "$(trim "$rid")" "$(trim "$ralias")" "$rp" "$role"
+    wrole="$(project_worker_role "$rp")"
+    printf '| %s | %s | %s | %s | %s |\n' "$(trim "$rid")" "$(trim "$ralias")" "$rp" "$wrole" "$role"
   done < "$REGISTRY"
 }
 
@@ -2793,14 +2866,16 @@ cmd_find() {
     say "未找到：$q"
     return 1
   fi
-  # 输出 `id\t路径\t角色`：role 读目标项目 project.yaml（yaml 为单一事实源，
-  # 手动加 role 立即生效，无需 re-register）；缺省回退 name，再缺省 `-`。
-  local rid ralias rpath rentry role
+  # 输出 `id\t路径\t角色\t角色类型`：均读目标项目 project.yaml（yaml 为单一
+  # 事实源，手动改 role/worker_role 立即生效，无需 re-register）；role 缺省
+  # 回退 name，再缺省 `-`；worker_role（角色类型）缺省 worker（DEV-263）。
+  local rid ralias rpath rentry role wrole
   printf '%s\n' "$hits" | while IFS='|' read -r rid ralias rpath rentry; do
     rid="$(trim "$rid")"
     [ -n "$rid" ] || continue
     role="$(project_role "$(trim "$rpath")")"
-    printf '%s\t%s\t%s\n' "$rid" "$(trim "$rpath")" "$role"
+    wrole="$(project_worker_role "$(trim "$rpath")")"
+    printf '%s\t%s\t%s\t%s\n' "$rid" "$(trim "$rpath")" "$role" "$wrole"
   done
 }
 

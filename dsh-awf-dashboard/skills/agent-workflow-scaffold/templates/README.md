@@ -195,6 +195,23 @@ awf review-baseline <ID>   # 要求工作区干净；写任务字段「评审基
 
 ---
 
+## 角色与权限（worker_role，DEV-263）
+
+`agent-workflow/project.yaml` 的 `worker_role: manager|worker|trigger`（未填 = worker）决定角色，可选 `reports_to: manager`；`awf init --worker-role ...` 可直接写。`awf projects` / `awf find` / 工会索引展示「角色类型」并保留 `role` 描述；`awf check` 校验非法值。完整协议、示例（agent-manager / default-worker / trigger）与模板：`~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`。
+
+| 角色 | 职责 | 禁止 |
+|---|---|---|
+| **Manager**（`manager`） | 分析需求 / 拆分 / 归属判断 / 派发 / 协调冲突阻塞 / 跟踪验收汇报（**唯一**可协调、改派、改优先级） | 不做具体开发（自执行需审批） |
+| **Worker**（`worker`） | 只接单开发、验证、按回执格式反馈结果 | 不派活、不协调其他 Worker、不自改范围 / 优先级 |
+| **Trigger Worker**（`trigger`） | 监听 cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等触发源，校验 / 去重 / 幂等 / 防抖 / 限流，向 Manager 提交标准任务提案，维护触发配置与日志 | 不做开发、不直接派活、不改优先级 / 范围 |
+
+- **Worker 遇阻**（需求不清 / 依赖冲突 / 权限 / 方案取舍）→ 标准 **`[阻塞]` 报告**回报 Manager（`references/blocked-report.template.md` + `.schema.json`），由 Manager 协调；不自行找其他 Worker 协调、不自改范围 / 优先级。
+- **Trigger 提案**：来源与原始内容、时间、触发 ID、去重键、建议目标项目 / 验收 / 优先级、期望响应时限 → `references/trigger-proposal.schema.json`；建议仅为建议，由 Manager 决策。
+- **流转**：触发源 → Trigger 提案 → Manager 决策派发 → Worker 开发验证 → 回执 / `[阻塞]` 报告 → Manager 协调验收。
+- **派发门禁**：`awf-peer send` 按发起方 cwd 项目的 `worker_role` 校验；非 manager 拒绝派发。Worker / Trigger 回报 Manager 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`；`awf-peer role --json` 查角色。
+
+---
+
 ## 跨项目派发
 
 当任务目标在另一个仓库时，先过四道前置门：

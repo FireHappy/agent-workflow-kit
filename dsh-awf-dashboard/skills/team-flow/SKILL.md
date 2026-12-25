@@ -47,6 +47,16 @@ metrics: trigger_rate, decomposition_success_rate, coordination_overhead, team_r
 4. **验证 + 独立复核 PASS 后自动合入**（无需再等老板 / Manager 确认）：用 `awf merge <分支> --task <ID> --worktree <path>` 串行合入（`awf-merge.lock` lease 锁 → rebase 最新主分支 → `merge --ff-only` → 主分支复跑 gate → 清理 worktree/分支；**禁止多会话并发改主分支指针**）
 5. **例外**：纯查询 / 只读、不改仓库的任务不建 worktree；跨仓库任务仍走 `agent-dispatch/SKILL.md`（用它的派发任务包模板）
 
+## 0.6. 角色边界（worker_role，DEV-263）
+
+角色由项目 `agent-workflow/project.yaml` 的 `worker_role` 决定（`manager|worker|trigger`，未填 = worker），完整协议与模板见 `agent-workflow-scaffold/references/role-protocol.md`。
+
+- **队长**（team-flow 内）只能在**当前已授权任务范围**内做拆解、复核与收尾，**不等同于 `manager` 角色**；跨项目派发、改派、改优先级只由 Manager（`worker_role: manager`）。
+- **Worker**：只接单开发、验证、回报；不派活、不协调其他 Worker、不自改范围 / 优先级。遇需求不清 / 依赖冲突 / 权限 / 方案取舍 → 标准 **`[阻塞]` 报告**回报 Manager（`references/blocked-report.template.md`），不自行拍板。
+- **Trigger Worker**：监听触发源 → 校验 / 去重 / 防抖 / 限流 → 只向 Manager 提交标准化**任务提案**（`references/trigger-proposal.schema.json`）；不做开发、不直接派活、不改优先级 / 范围；提案里的目标项目 / 验收 / 优先级**仅为建议**。
+- `awf-peer send` 对非 Manager 发起方默认拒绝；回报 / 提案用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`。团队内成员不做 `awf-peer` 跨项目派发。
+- 开工前用 `awf-peer role --json` 确认本项目 `worker_role`；本项目是 worker 且任务需要跨项目协调 → 回报 Manager，不自行派发。
+
 ## 1. 什么时候用
 
 - 多文件、跨模块、需要独立复核的改动
@@ -176,6 +186,7 @@ git diff --check
 6. 禁止 push
 7. 团队终态后归档，不留悬空 attempt
 8. 账本动作只由用户指令触发：**不主动建任务**；「删除」只认用户原话 + 二次确认；暂停 / 取消 / 结案不互相替代，含糊先反问（结案 = 完成归档，取消 = 作废归档并写明原因；完整触发表见 `skills/dev/SKILL.md`「人类授权纪律」）
+9. 角色边界：队长只在当前已授权任务范围内协调；跨项目派发 / 改派 / 改优先级只由 Manager，遇阻按 `[阻塞]` 报告回报 Manager（见 §0.6）
 
 ## 5. 成本与约束
 

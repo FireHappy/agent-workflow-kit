@@ -117,6 +117,17 @@ agent-workflow/
 派发的**完整手册在技能 `agent-dispatch/SKILL.md`**：优先用 `scripts/awf-peer` 向已有 OpenCode/DSH/Codex/Claude Code 会话派发（按客户端优先级选 Worker；Claude Code 为 `claude --bg` 后台会话）；需要一次性 Claude Code / Codex CLI 时用同目录 `claude-run` / `codex-run`。
 本入口不重复细则（见「禁止事项」）。执行派发时按 AGENTS.md 路由加载 `agent-dispatch/SKILL.md`。
 
+## 角色属性（worker_role，DEV-263）
+
+`project.yaml` 新增 `worker_role: manager|worker|trigger`（未填 = worker，兼容存量）与可选 `reports_to: manager`；`awf init --worker-role ...` 可直接写（缺省 worker）。三角色职责 / 禁止项、`[阻塞]` 报告与 Trigger 提案模板见 `references/role-protocol.md`（`blocked-report.template.md` / `blocked-report.schema.json` / `trigger-proposal.schema.json` / `trigger-proposal.example.json`）。
+
+- `manager`：唯一可派发 / 协调 / 改派 / 改优先级；不做具体开发（自执行需审批）。
+- `worker`：只接单开发、验证、回报；不派发、不协调其他 Worker、不自改范围 / 优先级；遇阻按 `[阻塞]` 报告回报 Manager。
+- `trigger`：监听触发源 → 校验 / 去重 / 防抖 / 限流 → 只向 Manager 提交任务提案；不做开发、不直接派发、不改优先级 / 范围。
+- `awf projects` 增「角色类型」列（保留角色描述），`awf find` 第 4 列是角色类型，工会 `~/.agents/AGENTS.md` 同样展示；`awf check` 校验非法 `worker_role` / `reports_to`。
+- 示例：agent-manager = manager；default-worker = worker + reports_to: manager；trigger = trigger + reports_to: manager（配置示例含 `default-worker.json` 标注，见 role-protocol.md §1）。
+- `awf-peer send` 按发起方 cwd 项目的 `worker_role` 校验：非 Manager 拒绝派发，Worker / Trigger 用 `--report` 向 Manager 项目回报 / 提案。
+
 ## 安全
 
 `awf-peer` 只在本地读取 DSH GUI 的认证 cookie，用于本机 API；不打印、不写入任务文件或日志。不要把 cookie 粘进任何输出。
@@ -127,6 +138,7 @@ agent-workflow/
 - 不要在 `AGENTS.md` 里重复技能细则正文，入口只放路由、铁律、验证命令与技能指针
 - 不要自动 push、不要改写用户已有的提交历史
 - 不要把某个 harness 专属概念写进生成的核心规范；DSH 适配随 `agent-dispatch` 技能的 `scripts/awf-peer` 提供，不依赖脚手架；只在需要时使用
+- 不要把 Worker / Trigger 项目的 `worker_role` 写成 `manager` 来绕过 `awf-peer` 角色门禁
 
 ## 无 shell 环境
 

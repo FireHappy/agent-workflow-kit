@@ -4,3 +4,4 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
+| DEV-263 | P1 | review | lead | Worker 角色属性框架（Manager / Worker / Trigger Worker） |

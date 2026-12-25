@@ -1,0 +1,39 @@
+{
+  "schema_version": "1",
+  "trigger_id": "trg-20261226-053000-a1b2c3",
+  "title": "CI 失败：kit dev 分支 smoke 用例挂掉",
+  "source": {
+    "type": "ci",
+    "name": "agent-workflow-kit CI",
+    "ref": "https://ci.example.invalid/runs/12345"
+  },
+  "raw_content": "job test-smoke failed: 'DEV-263 role test' exited 1",
+  "occurred_at": "2026-12-26T05:30:00+08:00",
+  "triggered_at": "2026-12-26T05:30:08+08:00",
+  "dedupe_key": "ci:agent-workflow-kit:dev:test-smoke",
+  "dedupe": {
+    "window_seconds": 3600,
+    "occurrences": 1,
+    "suppressed_count": 0
+  },
+  "validation": {
+    "passed": true,
+    "checks": [
+      "来源认白：ci 事件签名校验通过",
+      "去重：dedupe_key 在 1h 窗口内首次出现",
+      "必填字段齐全；优先级只作为建议"
+    ]
+  },
+  "suggestion": {
+    "target_project": "agent-workflow-kit",
+    "acceptance_criteria": [
+      "定位 test-smoke 失败原因并修复",
+      "本地 dev 上 test/smoke.sh 全过，附验证输出"
+    ],
+    "priority": "P1",
+    "rationale": "dev 分支 smoke 红灯，影响所有 Worker 的验证基线。"
+  },
+  "expected_response_by": "2026-12-26T06:30:00+08:00",
+  "status": "proposed",
+  "notes": "以上目标项目/验收/优先级仅为建议，等待 Manager 决策派发。"
+}

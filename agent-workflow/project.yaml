@@ -25,3 +25,6 @@ scopes: 插件与技能源(dsh-awf-dashboard/ install.sh), 工作流规范(agent
 # 并行时任何单元都不许同时修改的文件或目录
 serialized: agent-workflow/project.yaml, AGENTS.md, dsh-awf-dashboard/skills/agent-workflow-scaffold/templates/, dsh-awf-dashboard/skills/agent-dispatch/scripts/awf-peer, dsh-awf-dashboard/skills/agent-dispatch/scripts/claude-run, dsh-awf-dashboard/skills/agent-dispatch/scripts/codex-run, dsh-awf-dashboard/skills/agent-dispatch/SKILL.md
 role: 擅长 agent 工作流框架：脚手架生成、awf 工具链、校验/发版
+# 角色类型（DEV-263）：manager=调度方 / worker=只接单开发回报 / trigger=Trigger Worker；不填默认 worker
+worker_role: worker
+reports_to: manager

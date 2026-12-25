@@ -56,6 +56,10 @@ async function makeFixture() {
   mkdirSync(home, { recursive: true })
   mkdirSync(project, { recursive: true })
   mkdirSync(bin, { recursive: true })
+  // DEV-263：角色门禁以发起方 cwd 项目的 worker_role 为准。测试 fixture 默认是
+  // Manager 项目（可派发）；角色负向用例再改写本文件为 worker / trigger / 未填。
+  mkdirSync(join(project, 'agent-workflow'), { recursive: true })
+  writeFileSync(join(project, 'agent-workflow', 'project.yaml'), 'worker_role: manager\nrole: test manager\n')
 
   // fake opencode
   const ocState = join(base, 'opencode-state.json')
@@ -1410,6 +1414,9 @@ test('awf-peer: 非 DSH 目标也拒绝跨项目会话派发', async () => {
   const fixture = await makeFixture()
   const other = join(fixture.base, 'other-project')
   mkdirSync(other, { recursive: true })
+  // 该用例验证「会话不属于 --project」这一层；发起方 other-project 须先过 DEV-263 角色门禁（标 manager）
+  mkdirSync(join(other, 'agent-workflow'), { recursive: true })
+  writeFileSync(join(other, 'agent-workflow', 'project.yaml'), 'worker_role: manager\nrole: other manager\n')
   try {
     const before = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
     const oc = await runPeer(
@@ -2951,6 +2958,147 @@ test('awf-peer: 派发治理 footer / --ticket 去重 / --append 合并 / --supe
     assert.deepEqual(newTask.supersedes, [oldTask.task_id])
     const oldBody = JSON.parse((await runPeer(['status', oldTask.task_id, '--json'], fixture.env, fixture.project)).stdout)
     assert.equal(oldBody.status, 'superseded')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('DEV-263 角色门禁：manager 放行；worker / trigger / 未填默认 worker / 非法被拒', async () => {
+  const fixture = await makeFixture()
+  try {
+    const yaml = join(fixture.project, 'agent-workflow', 'project.yaml')
+    // fixture 默认 worker_role: manager → 派发放行
+    const allowed = await runPeer(
+      ['send', 'opencode:ses_test', 'manager task', '--project', fixture.project, '--no-reply', '--wait', '--timeout', '10', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(allowed.code, 0, allowed.stderr)
+    assert.equal(JSON.parse(allowed.stdout).status, 'done')
+
+    writeFileSync(yaml, 'worker_role: worker\nrole: test worker\n')
+    const worker = await runPeer(
+      ['send', 'opencode:ses_test', 'should not dispatch', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.notEqual(worker.code, 0)
+    assert.match(worker.stderr, /角色校验拒绝派发/)
+    assert.match(worker.stderr, /worker_role=worker/)
+    assert.match(worker.stderr, /\[阻塞\]/)
+    assert.match(worker.stderr, /--report/)
+    assert.match(worker.stderr, /worker_role: manager/)
+
+    writeFileSync(yaml, 'worker_role: trigger\nrole: test trigger\n')
+    const trigger = await runPeer(
+      ['send', 'opencode:ses_test', 'should not dispatch', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.notEqual(trigger.code, 0)
+    assert.match(trigger.stderr, /角色校验拒绝派发/)
+    assert.match(trigger.stderr, /worker_role=trigger/)
+    assert.match(trigger.stderr, /Trigger Worker/)
+    assert.match(trigger.stderr, /trigger-proposal\.schema\.json/)
+
+    // 未填 worker_role → 默认 worker（同样拒绝派发）
+    writeFileSync(yaml, 'role: legacy worker\n')
+    const legacy = await runPeer(
+      ['send', 'opencode:ses_test', 'should not dispatch', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.notEqual(legacy.code, 0)
+    assert.match(legacy.stderr, /worker_role=worker/)
+
+    // 非法值 → 角色校验失败
+    writeFileSync(yaml, 'worker_role: boss\n')
+    const invalid = await runPeer(
+      ['send', 'opencode:ses_test', 'should not dispatch', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.notEqual(invalid.code, 0)
+    assert.match(invalid.stderr, /角色校验失败/)
+    assert.match(invalid.stderr, /worker_role=boss/)
+
+    // 被拒绝的 send 不得留下派发任务：全流程只产生上面 manager 那一条
+    const status = await runPeer(['status', '--json'], fixture.env, fixture.project)
+    assert.equal(status.code, 0, status.stderr)
+    assert.equal(JSON.parse(status.stdout).length, 1)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('DEV-263 --report：worker 仅可向 manager 项目回报，不能伪装派发', async () => {
+  const fixture = await makeFixture()
+  try {
+    const yaml = join(fixture.project, 'agent-workflow', 'project.yaml')
+    writeFileSync(yaml, 'worker_role: worker\nreports_to: manager\nrole: test worker\n')
+
+    // 向自己（worker 项目）--report → 拒绝，必须指向 manager 项目
+    const wrong = await runPeer(
+      ['send', '--report', '--no-reply', 'opencode:ses_test', '[阻塞] x', '--project', fixture.project, '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.notEqual(wrong.code, 0)
+    assert.match(wrong.stderr, /--report 只能向 worker_role: manager 的项目回报/)
+    assert.match(wrong.stderr, /worker_role: manager/)
+
+    // 另建一个 manager 项目，并给它一个 OpenCode 会话（directory 归属 manager 项目）
+    const managerDir = join(fixture.base, 'manager-project')
+    mkdirSync(join(managerDir, 'agent-workflow'), { recursive: true })
+    writeFileSync(join(managerDir, 'agent-workflow', 'project.yaml'), 'worker_role: manager\nrole: manager\n')
+    const st = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    st.sessions = [{ id: 'ses_manager', title: '[awf] [test] manager', directory: managerDir, time: { created: 9000, updated: 9000 } }]
+    writeFileSync(fixture.ocState, JSON.stringify(st))
+
+    const reported = await runPeer(
+      ['send', '--report', '--no-reply', 'opencode:ses_manager', '[阻塞] 请 Manager 协调', '--project', managerDir, '--wait', '--timeout', '10', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(reported.code, 0, reported.stderr)
+    assert.equal(JSON.parse(reported.stdout).status, 'done')
+
+    // Trigger Worker 同样只能 --report 向 manager 项目提交提案
+    writeFileSync(yaml, 'worker_role: trigger\nreports_to: manager\nrole: test trigger\n')
+    const proposal = await runPeer(
+      ['send', '--report', '--no-reply', 'opencode:ses_manager', 'Trigger 提案', '--project', managerDir, '--wait', '--timeout', '10', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(proposal.code, 0, proposal.stderr)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('DEV-263 awf-peer role：角色解析 / 发起方角色 / dispatch_allowed / 非法值', async () => {
+  const fixture = await makeFixture()
+  try {
+    const yaml = join(fixture.project, 'agent-workflow', 'project.yaml')
+    const manager = await runPeer(['role', '--json'], fixture.env, fixture.project)
+    assert.equal(manager.code, 0, manager.stderr)
+    const m = JSON.parse(manager.stdout)
+    assert.equal(m.worker_role, 'manager')
+    assert.equal(m.reports_to, 'manager')
+    assert.equal(m.valid, true)
+    assert.equal(m.caller_worker_role, 'manager')
+    assert.equal(m.dispatch_allowed, true)
+    assert.match(m.description, /Manager/)
+
+    writeFileSync(yaml, 'worker_role: worker\nreports_to: manager\nrole: w\n')
+    const worker = await runPeer(['role', '--json'], fixture.env, fixture.project)
+    assert.equal(worker.code, 0, worker.stderr)
+    const w = JSON.parse(worker.stdout)
+    assert.equal(w.worker_role, 'worker')
+    assert.equal(w.dispatch_allowed, false)
+    assert.equal(w.report_allowed, false)
+
+    writeFileSync(yaml, 'worker_role: boss\n')
+    const invalid = await runPeer(['role', '--json'], fixture.env, fixture.project)
+    assert.equal(invalid.code, 1)
+    const b = JSON.parse(invalid.stdout)
+    assert.equal(b.valid, false)
+    assert.match(b.description, /未知角色/)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

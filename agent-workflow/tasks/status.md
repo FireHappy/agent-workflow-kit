@@ -8,11 +8,14 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
+| dev | DEV-263 | P1 | review | lead | Worker 角色属性框架（Manager / Worker / Trigger Worker） |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板
 
-（无）
+| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
+|--------|--------|--------|------|-------|------|
+| dev | DEV-263 | P1 | review | lead | Worker 角色属性框架（Manager / Worker / Trigger Worker） |
 
 ## 待处理
 

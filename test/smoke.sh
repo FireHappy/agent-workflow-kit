@@ -847,12 +847,12 @@ rm -f "$PROJ/agent-workflow/tasks/dev/current/DEV-201.md"
 ( cd "$PROJ" && "$SKILLS_BIN" status >/dev/null )
 
 # 23. DEV-118：worker 名牌（role 自述 + find/projects/register 带出）
-# init 项目 yaml 无 role 键（DEV-119 后模板不再预置空 role: 行）→ find 回退 name，输出三列
+# init 项目 yaml 无 role 键（DEV-119 后模板不再预置空 role: 行）→ find 回退 name，输出四列（DEV-263 加角色类型）
 if ( cd "$PROJ" && "$SKILLS_BIN" find 冒烟 ) 2>&1 \
-   | grep -Eq '^[^	]+	[^	]+	[^	]+$'; then
-  ok "DEV-118 find 输出三列（id/路径/role），role 缺省不报错"
+   | grep -Eq '^[^	]+	[^	]+	[^	]+	[^	]+$'; then
+  ok "DEV-118 find 输出四列（id/路径/role/角色类型），role 缺省不报错"
 else
-  bad "DEV-118 find 输出未达三列或缺省 role 报错"
+  bad "DEV-118 find 输出未达四列或缺省 role 报错"
 fi
 if ( cd "$PROJ" && "$SKILLS_BIN" find 冒烟 2>&1 | grep -q '冒烟项目' ); then
   ok "DEV-118 find 缺省 role 回退到 name（冒烟项目）"
@@ -1339,7 +1339,7 @@ for _tool in awf-peer claude-run codex-run; do
   fi
 done
 peer_help="$("$PEER_IMPL" --help 2>&1 || true)"
-for sub in list send wait read status; do
+for sub in list send wait read status role; do
   if printf '%s\n' "$peer_help" | grep -q "$sub"; then
     ok "awf-peer --help 含 $sub"
   else
@@ -1373,6 +1373,11 @@ if [ "${SKILL_ONLY:-0}" = "0" ] && command -v node >/dev/null 2>&1; then
     ok "awf-peer 测试通过（$(printf '%s\n' "$out" | grep -E '^ℹ pass ' | tail -1)）"
   else
     bad "awf-peer 测试失败：$(printf '%s\n' "$out" | tail -3)"
+  fi
+  if out="$(cd "$KIT_DIR/dsh-awf-dashboard" && node --test test/role-protocol.test.js 2>&1)"; then
+    ok "DEV-263 角色协议（阻塞/提案 schema 与模板）测试通过（$(printf '%s\n' "$out" | grep -E '^ℹ pass ' | tail -1)）"
+  else
+    bad "DEV-263 角色协议测试失败：$(printf '%s\n' "$out" | tail -3)"
   fi
 fi
 
@@ -1806,6 +1811,151 @@ EOF
 else
   ok "DEV-264 未检测到 git，跳过 review/merge/overview 测试"
 fi
+
+
+
+# 38. DEV-263：Worker 角色属性框架（worker_role: manager / worker / trigger）
+D263="$TMP/dev263"
+mkdir -p "$D263"
+
+# 39.1 init --worker-role 写元数据；三种角色示例可初始化并通过 check
+"$SKILLS_BIN" init "$D263/mgr" --name "角色管理器" --role "调度方" --worker-role manager >/dev/null 2>&1 || true
+if grep -q '^worker_role: manager$' "$D263/mgr/agent-workflow/project.yaml" \
+   && ( cd "$D263/mgr" && "$SKILLS_BIN" check ) >/dev/null 2>&1; then
+  ok "DEV-263 init --worker-role manager 写入元数据且 check 通过"
+else
+  bad "DEV-263 manager 角色元数据/check 失败"
+fi
+"$SKILLS_BIN" init "$D263/wrk" --name "角色工人" --role "只开发" --worker-role worker >/dev/null 2>&1 || true
+if grep -q '^worker_role: worker$' "$D263/wrk/agent-workflow/project.yaml" \
+   && grep -q '^reports_to: manager$' "$D263/wrk/agent-workflow/project.yaml"; then
+  ok "DEV-263 init --worker-role worker 默认 reports_to manager"
+else
+  bad "DEV-263 worker init 元数据缺失"
+fi
+"$SKILLS_BIN" init "$D263/trg" --name "角色触发" --role "只提案" --worker-role trigger >/dev/null 2>&1 || true
+if grep -q '^worker_role: trigger$' "$D263/trg/agent-workflow/project.yaml" \
+   && ( cd "$D263/trg" && "$SKILLS_BIN" check ) >/dev/null 2>&1; then
+  ok "DEV-263 init --worker-role trigger 写入且 check 通过"
+else
+  bad "DEV-263 trigger 角色元数据/check 失败"
+fi
+# init 内部调用安装位置的 awf register（非 worktree 版）；再用本 worktree 的 awf register 重建工会索引验证角色类型列
+( cd "$D263/trg" && "$SKILLS_BIN" register >/dev/null 2>&1 ) || true
+
+if "$SKILLS_BIN" init "$D263/bad" --name "非法角色" --worker-role boss >/dev/null 2>&1; then
+  bad "DEV-263 init 非法 --worker-role 应拒绝"
+else
+  ok "DEV-263 init 非法 --worker-role 拒绝"
+fi
+
+# 39.2 find / projects / 工会 展示角色类型（保留 role 描述）
+find_out="$(cd "$D263" && "$SKILLS_BIN" find 角色管理器 2>&1 || true)"
+if printf '%s\n' "$find_out" | awk -F'\t' 'NF==4 && $3=="调度方" && $4=="manager" {found=1} END{exit !found}'; then
+  ok "DEV-263 find 四列：id/路径/role 描述/角色类型"
+else
+  bad "DEV-263 find 角色类型展示不符：$find_out"
+fi
+projects_out="$(cd "$D263" && "$SKILLS_BIN" projects 2>&1 || true)"
+if printf '%s\n' "$projects_out" | grep -q '| 角色类型 | 角色描述 |' \
+   && printf '%s\n' "$projects_out" | grep -q '| manager | 调度方 |'; then
+  ok "DEV-263 awf projects 含角色类型列并保留角色描述"
+else
+  bad "DEV-263 awf projects 角色展示缺失"
+fi
+if [ -f "$DSH_AGENTS_HOME/AGENTS.md" ] \
+   && grep -q '| 角色类型 |' "$DSH_AGENTS_HOME/AGENTS.md" \
+   && grep -q '| trigger |' "$DSH_AGENTS_HOME/AGENTS.md"; then
+  ok "DEV-263 工会索引展示角色类型"
+else
+  bad "DEV-263 工会索引未展示角色类型"
+fi
+
+# 39.3 未填 worker_role 默认 worker（兼容存量）：删掉字段，find / check 仍正常
+"$SKILLS_BIN" init "$D263/legacy" --name "旧版工人" --id legacy-worker --role "旧项目" >/dev/null 2>&1 || true
+grep -v -E '^(worker_role|reports_to):' "$D263/legacy/agent-workflow/project.yaml" > "$D263/legacy/agent-workflow/project.yaml.tmp"
+mv "$D263/legacy/agent-workflow/project.yaml.tmp" "$D263/legacy/agent-workflow/project.yaml"
+( cd "$D263/legacy" && "$SKILLS_BIN" bootstrap >/dev/null 2>&1 ) || true
+if grep -q '^worker_role:' "$D263/legacy/agent-workflow/project.yaml"; then
+  bad "DEV-263 legacy fixture 仍含 worker_role"
+else
+  legacy_out="$(cd "$D263" && "$SKILLS_BIN" find legacy-worker 2>&1 || true)"
+  if printf '%s\n' "$legacy_out" | awk -F'\t' 'NF==4 && $4=="worker" {found=1} END{exit !found}' \
+     && ( cd "$D263/legacy" && "$SKILLS_BIN" check ) >/dev/null 2>&1; then
+    ok "DEV-263 未填 worker_role 的存量项目默认 worker 且 check 通过"
+  else
+    bad "DEV-263 未填 worker_role 兼容失败：$legacy_out"
+  fi
+fi
+
+# 39.4 非法 worker_role：check 报错
+printf '\nworker_role: boss\n' >> "$D263/legacy/agent-workflow/project.yaml"
+if ( cd "$D263/legacy" && "$SKILLS_BIN" check ) 2>&1 | grep -q 'worker_role 非法'; then
+  ok "DEV-263 非法 worker_role 被 awf check 拒绝"
+else
+  bad "DEV-263 非法 worker_role 未被 awf check 拒绝"
+fi
+
+# 39.5 awf-peer role 子命令 + 角色元数据解析
+role_from_worker="$(cd "$D263/wrk" && "$DISPATCH_SCRIPTS/awf-peer" role --project "$D263/mgr" --json 2>&1 || true)"
+if printf '%s' "$role_from_worker" | grep -q '"worker_role": "manager"' \
+   && printf '%s' "$role_from_worker" | grep -q '"caller_worker_role": "worker"' \
+   && printf '%s' "$role_from_worker" | grep -q '"dispatch_allowed": false'; then
+  ok "DEV-263 awf-peer role 解析发起方/目标角色与 dispatch_allowed"
+else
+  bad "DEV-263 awf-peer role 输出不符：$role_from_worker"
+fi
+role_from_manager="$(cd "$D263/mgr" && "$DISPATCH_SCRIPTS/awf-peer" role --project "$D263/mgr" --json 2>&1 || true)"
+if printf '%s' "$role_from_manager" | grep -q '"dispatch_allowed": true'; then
+  ok "DEV-263 awf-peer role manager 发起方 dispatch_allowed=true"
+else
+  bad "DEV-263 awf-peer role manager 发起方未放行：$role_from_manager"
+fi
+
+# 39.6 角色协议模板 / schema 存在且为合法 JSON
+ROLE_REF="$SKILLS_DIR/agent-workflow-scaffold/references"
+assert_file "$ROLE_REF/role-protocol.md" "角色协议 role-protocol.md"
+assert_file "$ROLE_REF/blocked-report.template.md" "阻塞报告模板"
+assert_grep '\[阻塞\]' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含 [阻塞] 标题"
+assert_grep '需要 Manager 协调' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含协调请求"
+for _j in blocked-report.schema.json trigger-proposal.schema.json trigger-proposal.example.json; do
+  if python3 -m json.tool "$ROLE_REF/$_j" >/dev/null 2>&1; then
+    ok "DEV-263 $_j 是合法 JSON"
+  else
+    bad "DEV-263 $_j 非合法 JSON"
+  fi
+done
+for _k in trigger_id dedupe_key raw_content expected_response_by suggestion; do
+  if grep -q "\"$_k\"" "$ROLE_REF/trigger-proposal.schema.json"; then
+    ok "DEV-263 Trigger 提案 schema 含 $_k"
+  else
+    bad "DEV-263 Trigger 提案 schema 缺 $_k"
+  fi
+done
+for _k in blocker_type facts ask_manager impact reported_to; do
+  if grep -q "\"$_k\"" "$ROLE_REF/blocked-report.schema.json"; then
+    ok "DEV-263 阻塞报告 schema 含 $_k"
+  else
+    bad "DEV-263 阻塞报告 schema 缺 $_k"
+  fi
+done
+
+# 39.7 共享技能/模板/文档同步角色协议
+role_docs="$SKILLS_DIR/agent-dispatch/SKILL.md $SKILLS_DIR/team-flow/SKILL.md $SKILLS_DIR/agent-workflow-scaffold/SKILL.md $SKILLS_DIR/agent-workflow-scaffold/references/workflow-contract.md $SKILLS_TPL/AGENTS.md.tmpl $SKILLS_TPL/README.md"
+[ -f "$KIT_DIR/README.md" ] && role_docs="$role_docs $KIT_DIR/README.md"
+for _f in $role_docs; do
+  if grep -q 'worker_role' "$_f" && grep -q 'Trigger' "$_f"; then
+    ok "DEV-263 $(basename "$_f") 同步三类角色"
+  else
+    bad "DEV-263 $(basename "$_f") 未同步角色协议"
+  fi
+done
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_grep 'worker_role' "$KIT_DIR/AGENTS.md" "DEV-263 kit 入口含角色协议"
+  assert_grep 'worker_role' "$KIT_DIR/agent-workflow/project.yaml" "DEV-263 kit project.yaml 标注 worker 角色"
+fi
+assert_grep 'worker_role' "$PROJ/AGENTS.md" "DEV-263 init 生成入口含角色协议（当前项目）"
+assert_grep 'worker_role' "$PROJ/agent-workflow/README.md" "DEV-263 init 生成 README 含角色协议"
 
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -40,6 +40,16 @@
 
 路由决策（单会话 / 团队 / 派发）在对应技能内（派发见 `dsh-awf-dashboard/skills/agent-dispatch/SKILL.md` / 团队见 `dsh-awf-dashboard/skills/team-flow/SKILL.md`），按 `whenToUse` 自动匹配加载后逐条决策，本入口不重复。
 
+## 角色（worker_role，DEV-263）
+
+角色由 `agent-workflow/project.yaml` 的 `worker_role: manager|worker|trigger` 声明（未填默认 worker），可选 `reports_to: manager`；`awf projects` / `awf find` 展示角色类型（保留 `role` 描述）。**当前项目：worker**（reports_to: manager）。
+
+- **manager（Manager）**：分析需求、拆分、归属判断、派发、协调冲突阻塞、跟踪验收汇报；唯一可协调/改派/改优先级/派发的角色；不做具体开发（自执行需审批）。
+- **worker（Worker）**：只接单开发、验证、按回执格式回报发起方（默认 Manager）；**不派发、不协调其他 Worker、不自改范围/优先级**；遇需求不清/依赖冲突/权限/方案取舍 → 按标准 `[阻塞]` 报告回报 Manager，由 Manager 协调。
+- **trigger（Trigger Worker）**：监听外部/定时/事件触发源（cron、IM/DingTalk、告警、webhook、CI/PR、文件变化、巡检等），做校验、去重/幂等、防抖/限流，生成标准化任务提案上报 Manager 决策；**不做开发、不直接派活、不改优先级/范围**；维护触发配置与触发日志，异常回报 Manager。
+
+标准 `[阻塞]` 报告模板、Trigger 提案格式与三类角色流转见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`（`awf-peer role` 可查当前项目角色）。`awf-peer` 按发起项目角色拒绝非 Manager 的派发；Worker / Trigger 只可用 `--report` 向 Manager 项目回报。
+
 ## 校验
 
 - 框架与入口：`./agent-workflow/check_workflow.sh`

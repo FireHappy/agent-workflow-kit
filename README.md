@@ -116,6 +116,21 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 
 跨仓库写入由目标项目自己的会话/Worker 执行，调度方不代写；当前工作区内的并行协作才用 `team-flow`。完整说明与优先级规则见技能 `dsh-awf-dashboard/skills/agent-dispatch/SKILL.md`。
 
+## 角色属性（worker_role，DEV-263）
+
+每个项目在 `agent-workflow/project.yaml` 里声明 `worker_role: manager|worker|trigger`（不填 = worker），可选 `reports_to: manager`；`awf init --worker-role ...` 可直接写。`awf projects` / `awf find` / 工会索引都展示「角色类型」并保留 `role` 描述。完整协议、示例（agent-manager / default-worker / trigger，含 `default-worker.json` 标注）与模板见 `dsh-awf-dashboard/skills/agent-workflow-scaffold/references/role-protocol.md`。
+
+| worker_role | 职责 | 禁止 |
+|---|---|---|
+| `manager` | 分析需求 / 拆分 / 归属判断 / 派发 / 协调冲突阻塞 / 跟踪验收汇报（**唯一**可协调、改派、改优先级） | 不做具体开发（自执行需审批） |
+| `worker` | 只接单开发、验证、按回执格式反馈结果 | 不派活、不协调其他 Worker、不自改范围 / 优先级 |
+| `trigger` | Trigger Worker：监听 cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等触发源，校验 / 去重 / 幂等 / 防抖 / 限流，向 Manager 提交标准任务提案，维护触发配置与日志 | 不做开发、不直接派活、不改优先级 / 范围 |
+
+- **Worker 遇阻**（需求不清 / 依赖冲突 / 权限 / 方案取舍）→ 标准 **`[阻塞]` 报告**回报 Manager（`references/blocked-report.template.md` + `.schema.json`），由 Manager 协调。
+- **Trigger 提案**（来源与原始内容、时间、触发 ID、去重键、建议目标项目 / 验收 / 优先级、期望响应时限）→ `references/trigger-proposal.schema.json` + `trigger-proposal.example.json`。
+- **流转**：触发源 → Trigger 提案 → Manager 决策派发 → Worker 开发验证 → 回执 / `[阻塞]` 报告 → Manager 协调验收。
+- **`awf-peer send` 角色门禁**：按发起方 cwd 项目的 `worker_role` 校验；非 manager 拒绝派发（提示走 `[阻塞]` 报告 / Trigger 提案）。Worker / Trigger 回报 Manager 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`；`awf-peer role --json` 查看角色。`AWF_PEER_ROLE_GATE=0` 仅应急。
+
 ## 工会（全局项目索引）
 
 **「工会」是工作流注册表的正式名称**（「工会表」「工会信息表」也认），指的就是 `awf register` 维护的全局项目索引：`~/.agents/projects.tsv`（数据）+ `~/.agents/AGENTS.md` 的受控区块（视图）。`awf projects` / `awf find` 查阅的就是工会；本文的「工会」与「全局项目索引」是同一个东西，不是两层结构。
@@ -129,8 +144,8 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
 ```bash
 awf register              # 手工补登记
 awf sync-projects         # 手动把工会项目同步到客户端项目目录/工作区
-awf projects              # 列出项目
-awf find 系统组件          # 别名 → 路径
+awf projects              # 列出项目（含「角色类型」列，保留角色描述）
+awf find 系统组件          # 别名 → 路径 → 角色 → 角色类型
 ```
 
 - 重复登记按 ID upsert，不产生重复行；

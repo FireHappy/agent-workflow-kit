@@ -88,6 +88,14 @@
 | `capability_boundary` | 能力边界（没有写 `无`） |
 
 `awf-peer receipt <task_id>` 从该任务 `result` 文本里提取最后一个合法回执 JSON 并写入任务 JSON 的 `receipt`；`--anchor <任务文件>` 把回执写入 `<!-- awf:receipt:start task=… -->` / `<!-- awf:receipt:end -->` 区块（无区块则追加），**Manager 侧锚点自动更新**、重复执行幂等；`--json` 输出标准化回执 + `missing` 缺字段列表。派发方据此逐项核验，不以自由文本自述为准。
+## 角色协议（worker_role，DEV-263）
+
+`project.yaml` 的 `worker_role` 取值 `manager|worker|trigger`（未填 = worker），可选 `reports_to: manager`；`awf init --worker-role` 可写、`awf check` 校验、`awf projects` / `awf find` / 工会展示角色类型（保留 role 描述）。完整协议：`references/role-protocol.md`。
+
+- **Manager**（`manager`）：唯一可派发 / 协调 / 改派 / 改优先级；不做具体开发。派发前确认发起方 `worker_role: manager`。
+- **Worker**（`worker`）：只接单开发、验证、按回执格式回报；不派发、不协调其他 Worker、不自改范围 / 优先级；遇需求不清 / 依赖冲突 / 权限 / 方案取舍 → 标准 `[阻塞]` 报告（`references/blocked-report.template.md`）回报 Manager。
+- **Trigger Worker**（`trigger`）：监听触发源，校验 / 去重 / 防抖 / 限流，只向 Manager 提交标准 Trigger 提案（`references/trigger-proposal.schema.json`）；不做开发、不直接派活、不改优先级 / 范围；提案中建议的项目 / 验收 / 优先级仅为建议。
+- 流转：触发源 → Trigger 提案 → Manager 决策派发 → Worker 开发验证 → 回执 / `[阻塞]` 报告 → Manager 协调 / 验收。`awf-peer send` 对非 Manager 发起方默认拒绝；Worker / Trigger 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`；`awf-peer role --json` 查看角色。
 
 ## 路由与技能使用记录
 

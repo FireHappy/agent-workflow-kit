@@ -30,6 +30,22 @@ metrics: trigger_rate, dispatch_success_rate, verification_catch_rate, avg_token
 DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 ```
 
+## 零、角色与派发权限（DEV-263）
+
+角色由**发起方 cwd 项目**的 `agent-workflow/project.yaml` 决定：`worker_role: manager|worker|trigger`（未填 / 空 = worker），可选 `reports_to: manager`。完整协议与模板（`[阻塞]` 报告 / Trigger 提案 schema）见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`。
+
+| 角色 | 可以 | 禁止 |
+|---|---|---|
+| **Manager** (`manager`) | 分析需求、拆分、归属判断、派发、协调冲突阻塞、改派 / 改优先级、跟踪验收汇报（**唯一**） | 不做具体开发（自执行需审批） |
+| **Worker** (`worker`) | 接单开发、验证、按回执格式回报发起方（默认 Manager） | 不派活、不协调其他 Worker、不自改范围 / 优先级；不自行拍板需求 / 方案 |
+| **Trigger Worker** (`trigger`) | 监听触发源（cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等），校验、去重 / 幂等、防抖 / 限流，向 Manager 提交标准化任务提案，维护触发配置与触发日志 | 不做开发、不直接派发、不改优先级 / 范围 |
+
+- Worker 遇到需求不清 / 依赖冲突 / 权限 / 方案取舍 → 用标准 **`[阻塞]` 报告**回报 Manager，由 Manager 协调；不要自己找其他 Worker 协调、不要改范围或优先级。模板 `references/blocked-report.template.md`（机器可读 `blocked-report.schema.json`）。
+- Trigger Worker 只向 Manager 提交**提案**（建议目标项目 / 验收 / 优先级 / 期望响应时限**仅为建议**）：`references/trigger-proposal.schema.json` + `trigger-proposal.example.json`。
+- **`awf-peer send` 默认角色门禁**：发起方 `worker_role` 非 `manager` → 拒绝派发并提示走 `[阻塞]` 报告 / Trigger 提案。Worker / Trigger 回报 Manager 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`（`--report` 只允许指向 `worker_role: manager` 的项目）；Manager 项目须在其 `project.yaml` 写 `worker_role: manager`。自动回传的 Worker 回执不受门禁影响。
+- 查看角色：`"$DISPATCH/awf-peer" role --project . --json` → `worker_role` / `reports_to` / `dispatch_allowed`。
+- 迁移应急：`AWF_PEER_ROLE_GATE=0` 跳过门禁（stderr 警告，仅 Manager 同意时）。
+
 ## 一、已有会话 / Worker：awf-peer
 
 直接向 OpenCode / DSH / Codex / Claude Code 的已有会话派发（Claude Code 使用 `claude --bg` 后台会话），任务按 `task_id` 持久化在 `~/.agents/.awf-peer/`（`AWF_PEER_HOME` 可覆盖），可异步也可等待结果。
@@ -262,3 +278,5 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 - 不要自动使用 `--dangerously-*` / bypass 权限；不要在 prompt 中夹带密钥/凭据
 - 不要在不清楚来源时把任务同时派给同一 Worker 的多个客户端会话
 - 不要把「已送达/已入队」当作「已完成」
+- Worker / Trigger Worker 不得用 `awf-peer send` 派发或协调其他 Worker、不得自改范围 / 优先级；遇阻按 `[阻塞]` 报告回报 Manager，Trigger 只提交提案
+- 不要在 worker / trigger 项目里写 `worker_role: manager` 来绕过角色门禁；Manager 项目才允许 `manager`
