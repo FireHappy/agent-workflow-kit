@@ -93,6 +93,7 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 - DSH 工作区归属：发送前用 `workspace/create` 校验目标会话是否在该项目的 DSH 项目工作区里；不在时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错并保持零 prompt（`DSH 会话 ... 是项目 ... 的「未分组」会话`）。不会直接改运行中的 `workspace.json`；请先在 DSH 把该会话加入工作区，或重启 DSH 让其归组后再派发。
 - 结果回传：`send` 默认把任务完成/失败/等待超时的结果（task_id、状态、摘要）回传到发起会话（自动识别 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID`；Claude Code 有 `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID`，但**无回传接口，见下方能力边界，发起方必须 `--no-reply`**）；`--reply-to <client>:<session>` 可覆盖，`--no-reply` 关闭。异步派发由 watcher 回传（`AWF_PEER_WATCH_TIMEOUT`，默认 3600s）；同一 task+状态幂等，只回发起会话，不误投同项目的其他会话
 - **等待超时不是任务终态**：`--wait` / `wait` 退出码 2 只表示调用方停止等待，任务仍显示 `running`；回传先发「等待超时」，之后继续做轻量 late-completion 监视（`AWF_PEER_LATE_WATCH_TIMEOUT`，默认 3600s，`0` 关闭；异步 send 的 watcher 和 `--wait` 超时后都适用）：目标真正完成 / 失败时补发最终回传，迟到终态记在 `task.late_completion`。也可随时 `awf-peer status <task_id>` 或 `awf-peer wait <task_id>` 主动探测并补发。等待超时与最终 `done` / `error` 各自幂等；超时后真正失败只回 `error`，不会冒充 `done`。
+- `AWF_PEER_WAIT_TIMEOUT` 只控制同步 `send --wait`、`wait` 和 watcher 首段等待默认值（1800s）；`AWF_PEER_WATCH_TIMEOUT` 控制异步 send watcher 首段等待（默认 3600s）；`AWF_PEER_LATE_WATCH_TIMEOUT` 控制首段超时后的轻量监视窗口。
 - `send` 默认异步，`--wait` 同步；退出码：`0` 成功 / `1` 失败 / `2` 超时
 - 会话保持独立；不要把任务同时派给同一 Worker 的多个客户端绑定
 

@@ -3630,8 +3630,11 @@ def refresh_task(task: dict) -> dict:
             task["error"] = probe_detail
     if task.get("status") in ("done", "error") and task.get("wait_timeout"):
         record_late_completion(task, previous)
+        save_task(task)
         deliver_reply(task, task["status"], str(task.get("result") or task.get("error") or ""))
-    save_task(task)
+        save_task(task)
+    else:
+        save_task(task)
     return task
 
 
@@ -3694,6 +3697,7 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
                     detail = "上下文超限自动归档重建失败：%s" % error
                     task["status"] = "error"
                     task["error"] = detail
+                    record_late_completion(task, previous_status or "running")
                     save_task(task)
                     return "error", detail
                 deadline = time.time() + max(0, timeout)
@@ -3720,6 +3724,7 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
                     detail = "上下文超限自动归档重建失败：%s" % error
                     task["status"] = "error"
                     task["error"] = detail
+                    record_late_completion(task, "running")
                     save_task(task)
                     return "error", detail
                 deadline = time.time() + max(0, timeout)
@@ -3835,6 +3840,9 @@ def wait_task(task: dict, timeout: int) -> tuple:
         if status in ("done", "error") + GOVERNED_STATUSES and isinstance(fresh.get("pool"), dict):
             # 池会话进入终态才解除本地占用；timeout 仍算占用（可能还在跑），等 TTL 过期
             remove_pool_claim(str(fresh.get("session_id") or ""))
+        # 先持久化真实终态，再执行可能阻塞数十秒的回传网络调用；status
+        # 即使在回传期间拿不到锁，也不会继续看到旧的 running 快照。
+        save_task(fresh)
         deliver_reply(fresh, status, detail)
         save_task(fresh)
         task.clear()
