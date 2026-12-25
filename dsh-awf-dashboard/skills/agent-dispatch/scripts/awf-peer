@@ -7,10 +7,10 @@ OpenCode / DSH / Codex / Claude Code 会话，并可按 task_id 等待结果或�
   awf-peer list [--project DIR] [--client opencode|dsh|codex|claude] [--json]
   awf-peer pool [--project DIR] [--json]                # 查看项目级 [awf] 会话复用池（含 ctx%）
   awf-peer send --pool "任务内容" [--project DIR] [--sender NAME] [--title "新标题"] [--pool-wait 秒]
-  awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
+  awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 1800]
   awf-peer send --worker <name> "任务内容" [--project DIR] [--wait] [--title "新标题"]
   # --title 仅 --worker / --pool 向 Worker 派发时可用；回执/回复/直接目标不要传 --title
-  awf-peer wait <task_id> [--timeout 600] [--json]
+  awf-peer wait <task_id> [--timeout 1800] [--json]
   awf-peer read <client>:<session_id> [--last 5] [--json]
   awf-peer status [<task_id>] [--json]
 
@@ -114,6 +114,23 @@ def mark_wait_timeout(task: dict, seconds: int, detail: str = "") -> str:
         "detail": detail or f"等待超时（{seconds}s）",
     }
     return "wait_timeout"
+
+
+def normalize_legacy_timeout(task: dict) -> bool:
+    """将 DEV-261 以前的 timeout 记录迁移为可继续探测的 running。"""
+    if task.get("status") != "timeout":
+        return False
+    task["status"] = "running"
+    task.setdefault("wait_timeout", {"at": now_ms(), "seconds": 0,
+                                      "detail": "历史等待超时，任务状态待探测"})
+    return True
+
+
+def record_late_completion(task: dict, previous: str) -> None:
+    if previous == "running" and task.get("wait_timeout") and task.get("status") in ("done", "error"):
+        task.setdefault("late_completion", {
+            "detected_at": now_ms(), "status": task.get("status"),
+        })
 
 
 def state_home() -> Path:
@@ -2494,7 +2511,7 @@ def dsh_wait(task: dict, deadline: float, poll_seconds: float = 1.0, single_poll
                 else:
                     empty_done_polls = 0
         if single_poll:
-            break
+            return "running", "任务仍在运行，单次探测未改变等待记录"
         time.sleep(max(0.0, poll_seconds))
     detail = f"等待超时（{int(time.time() - wait_start)}s）：任务仍在监视中，未必失败；可稍后重试 status"
     return mark_wait_timeout(task, int(time.time() - wait_start), detail), detail
@@ -3569,11 +3586,8 @@ def refresh_task(task: dict) -> dict:
         return task
     # DEV-261 之前写入的 timeout 是等待超时，不是任务终态。查询时迁移，
     # 让旧 JSON 也能继续探测真实执行结果。
-    if previous == "timeout":
-        task["status"] = "running"
-        task.setdefault("wait_timeout", {"at": now_ms(), "seconds": 0,
-                                          "detail": "历史等待超时，任务状态待探测"})
-        previous = "running"
+    normalize_legacy_timeout(task)
+    previous = "running" if previous == "timeout" else previous
     if apply_governance(task):
         save_task(task)
         return task
@@ -3591,12 +3605,8 @@ def refresh_task(task: dict) -> dict:
             task["status"] = "error"
             task["error"] = probe_detail
     if task.get("status") in ("done", "error") and task.get("wait_timeout"):
-        if previous == "running":
-            task["late_completion"] = {
-                "detected_at": now_ms(),
-                "status": task.get("status"),
-            }
-            deliver_reply(task, task["status"], str(task.get("result") or task.get("error") or ""))
+        record_late_completion(task, previous)
+        deliver_reply(task, task["status"], str(task.get("result") or task.get("error") or ""))
     save_task(task)
     return task
 
@@ -3636,12 +3646,15 @@ def task_context_overflow(task: dict) -> bool:
 
 def _wait_task_inner(task: dict, timeout: int) -> tuple:
     deadline = time.time() + max(0, timeout)
+    previous_status = task.get("status")
+    normalize_legacy_timeout(task)
     if task.get("client") == "dsh":
         while True:
             if check_governance(task):
                 return str(task.get("status") or ""), str(task.get("governance_detail") or "")
             status, detail = dsh_wait(task, deadline)
             if status == "done":
+                record_late_completion(task, previous_status or "running")
                 save_task(task)
                 return "done", task.get("result") or detail
             if status == "wait_timeout":
@@ -3664,6 +3677,7 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
                 detail = detail + "；已重试过一次，不再重试"
             task["status"] = "error"
             task["error"] = detail
+            record_late_completion(task, previous_status or "running")
             save_task(task)
             return "error", detail
     while True:
@@ -4575,7 +4589,13 @@ def cmd_wait(args) -> int:
 
 def cmd_status(args) -> int:
     if args.task_id:
-        task = refresh_task(load_task(args.task_id))
+        task = load_task(args.task_id)
+        try:
+            with task_wait_lock(task["task_id"]):
+                task = refresh_task(task)
+        except PeerError as error:
+            task["probe_error"] = str(error)
+            save_task(task)
         view = task_view(task)
         if args.json:
             print(json.dumps(view, ensure_ascii=False, indent=2))
@@ -4601,7 +4621,15 @@ def cmd_status(args) -> int:
                 print()
                 print(short_text(view["result"], 1000))
         return 0 if view.get("status") in ("done", "running", "starting") else 1
-    tasks = [refresh_task(task) for task in all_tasks()[: args.limit]]
+    tasks = []
+    for task in all_tasks()[: args.limit]:
+        try:
+            with task_wait_lock(task["task_id"]):
+                task = refresh_task(task)
+        except PeerError as error:
+            task["probe_error"] = str(error)
+            save_task(task)
+        tasks.append(task)
     if args.json:
         print(json.dumps([task_view(task) for task in tasks], ensure_ascii=False, indent=2))
         return 0

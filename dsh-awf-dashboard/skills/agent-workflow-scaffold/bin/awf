@@ -4190,16 +4190,16 @@ if isinstance(peer_status, list):
         reply = t.get("reply") or {}
         sent = reply.get("sent_statuses") or []
         item = {"task_id": t.get("task_id"), "client": t.get("client"), "session_id": t.get("session_id"),
-                "status": st, "title": t.get("title") or "", "message_preview": t.get("message_preview") or "",
-                "updated": t.get("updated")}
-        if st == "timeout":
+                "status": st, "wait_timeout": t.get("wait_timeout"), "title": t.get("title") or "",
+                "message_preview": t.get("message_preview") or "", "updated": t.get("updated")}
+        if st == "timeout" or (isinstance(t.get("wait_timeout"), dict) and st in ("running", "starting")):
             timeouts.append(item)
         if st in ("starting", "running"):
             running_tasks.append(item)
         if reply.get("client") and reply.get("session_id"):
             if st in ("starting", "running"):
                 awaiting.append(item)
-            elif st in ("done", "error", "timeout") and st not in sent and not reply.get("last_error"):
+            elif st in ("done", "error", "timeout", "wait_timeout") and st not in sent and not reply.get("last_error"):
                 awaiting.append(item)
 
 wt_blocks = []
