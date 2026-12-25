@@ -44,7 +44,7 @@ metrics: trigger_rate, version_consistency_rate, rollback_rate, release_rework_r
 ## 目标
 
 一次发版产出三样东西：一个明确的语义化版本号、一段可审计的变更记录、一个指向发版提交的注释 tag。
-默认只做本地 commit 与本地 tag；**推送、合并、创建 release、发布制品都必须由用户明确触发**。
+默认只做本地 commit 与本地 tag；**推送、创建 release、发布制品都必须由用户明确触发**；写任务的 worktree 分支合入按工作树规范（验证 + 独立复核 PASS 后自动合入主分支）。
 
 `release` 是执行手册，不是新的任务类型：发版本身按 `dev` 类型认领（`DEV-xxx`），**发版完成后才归档**；只补发版记录时可归 `docs`。
 
@@ -265,9 +265,9 @@ tag 是引用，不是快照；后续有新提交时允许把 tag 移到包含�
 - **记录技能事件**：`~/.agents/skills/agent-workflow-scaffold/bin/awf skill-event release --event complete --task-id DEV-xxx --note "..."`；发版过程有卡壳用 `--event friction` 说明原因
 - 以下动作**必须用户明确触发**，不得自动执行：
   - `git push` / `git push --tags`
-  - 合并到主干或其他分支
   - 创建 GitHub/GitLab Release、上传制品、发布到包管理器、触发发布流水线
-- 本仓库铁律：只允许本地 commit，**禁止 push**；推送与合并由用户明确触发
+- **例外**：写任务的 worktree 分支合入不属于发版发布动作，按工作树规范执行（验证 + 独立复核 PASS 后自动合入主分支，无需二次确认）
+- 本仓库铁律：只允许本地 commit，**禁止 push**；推送由用户明确触发
 - 收尾向用户报告可用命令，让用户自己执行：
 
 ```sh
@@ -315,7 +315,7 @@ scripts/check-release-tags.sh <同一 tag> \
 - 本次是否发版，以及版本位（major / minor / patch）判断有分歧
 - 存在不兼容变更，但迁移方案未定
 - 需要移动**已推送**的 tag、或任何 force push / 重写历史
-- 需要推送、合并、创建 release 或发布制品（本流程不会自动做）
+- 需要推送、创建 release 或发布制品（本流程不会自动做）
 - 校验命令不可用（环境、凭据、设备缺失）
 
 ---
@@ -331,7 +331,7 @@ scripts/check-release-tags.sh <同一 tag> \
 - [ ] CHANGELOG 按 Added/Changed/Fixed/Removed 归类，历史条目未改动
 - [ ] 发版提交只含版本号与 CHANGELOG（及迁移文档），注释 tag 打在发版提交或改动提交上（见 Step 5）
 - [ ] tag 未跨版本移动；已推送 tag 未在未获用户同意时移动
-- [ ] 未执行任何 push / 合并 / 发布动作；已给用户可复制的推送命令
+- [ ] 未执行任何 push / 发布动作；写任务的 worktree 分支按工作树规范合入；已给用户可复制的推送命令
 - [ ] 多仓同号发版已跑 `scripts/check-release-tags.sh`：本地全过，push 后 `--remote` 全过（结果写报告）
 - [ ] 发版任务已归档到 `tasks/dev/done/`，并跑过 `awf status`
 - [ ] 已记录 `awf skill-event release`（complete 或 friction）

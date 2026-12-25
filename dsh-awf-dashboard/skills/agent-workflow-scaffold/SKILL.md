@@ -110,7 +110,7 @@ agent-workflow/
 
 ## 工作树约定（入口模板已写）
 
-`templates/AGENTS.md.tmpl` 已写入「一任务一 worktree」：涉及仓库写入的任务默认在目标项目基于最新主分支建独立 worktree + 任务分支（`feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>`），实现 / 验证 / 独立复核都在 worktree 内，只本地 commit 到任务分支、不 push；验收确认后合并并清理；纯只读任务例外。Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区。完整规则在 `references/workflow-contract.md`「工作树隔离」与各流程技能。
+`templates/AGENTS.md.tmpl` 已写入「一任务一 worktree」：涉及仓库写入的任务默认在目标项目基于最新主分支建独立 worktree + 任务分支（`feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>`），实现 / 验证 / 独立复核都在 worktree 内，只本地 commit 到任务分支、不 push；验证 + 独立复核 PASS 后自动合入主分支并清理（无需老板 / Manager 二次确认）；纯只读任务例外。Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区。完整规则在 `references/workflow-contract.md`「工作树隔离」与各流程技能。
 
 ## 跨项目派发
 

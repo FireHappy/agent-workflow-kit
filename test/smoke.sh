@@ -1478,5 +1478,41 @@ else
   ok "DEV-256 未检测到 git，跳过 worktree 守卫测试"
 fi
 
+# 37. DEV-257：验证 + 独立复核 PASS 后自动合入（无需老板 / Manager 再次确认）
+for f in \
+  "$SKILLS_DIR/dev/SKILL.md" \
+  "$SKILLS_DIR/agent-dispatch/SKILL.md" \
+  "$SKILLS_DIR/team-flow/SKILL.md" \
+  "$SKILLS_DIR/agent-workflow-scaffold/SKILL.md" \
+  "$SKILLS_DIR/agent-workflow-scaffold/references/workflow-contract.md" \
+  "$SKILLS_DIR/release/SKILL.md" \
+  "$SKILLS_TPL/AGENTS.md.tmpl" \
+  "$SKILLS_TPL/README.md"; do
+  assert_grep '验证 + 独立复核 PASS 后' "$f" "DEV-257 $(basename "$f") 写验证 + 独立复核 PASS 后合入"
+  assert_grep '自动合入' "$f" "DEV-257 $(basename "$f") 写自动合入"
+  if grep -qE '等老板 / Manager.*(明确确认|确认才)|验收通过并等|等明确确认|等确认再合入|明确说「合吧」|推送与合并由用户明确触发|不自动 push 或合并|不自行合并主分支|合并到主干或其他分支|合并.*必须由用户明确触发' "$f"; then
+    bad "DEV-257 $(basename "$f") 仍要求等确认再合并"
+  else
+    ok "DEV-257 $(basename "$f") 无等确认再合并措辞"
+  fi
+done
+assert_grep '验证 + 独立复核 PASS 后自动合入主分支并清理，无需老板 / Manager 再次确认' \
+  "$SKILLS_DIR/agent-dispatch/SKILL.md" "DEV-257 派发任务包边界写明自动合入"
+assert_grep '验证 + 独立复核 PASS 后' "$PROJ/AGENTS.md" "DEV-257 init 生成的入口含自动合入规则"
+assert_grep '验证 + 独立复核 PASS 后' "$PROJ/agent-workflow/README.md" "DEV-257 init 生成的 README 含自动合入规则"
+if [ "${SKILL_ONLY:-0}" = "0" ]; then
+  assert_grep '验证 + 独立复核 PASS 后' "$KIT_DIR/AGENTS.md" "DEV-257 kit 入口含自动合入规则"
+  assert_grep '验证 + 独立复核 PASS 后' "$KIT_DIR/agent-workflow/README.md" "DEV-257 kit README 含自动合入规则"
+fi
+# 生成物与 kit 入口同样不能残留旧的「合并等用户触发」措辞
+for f in "$PROJ/AGENTS.md" "$PROJ/agent-workflow/README.md" "$KIT_DIR/AGENTS.md" "$KIT_DIR/agent-workflow/README.md"; do
+  [ -f "$f" ] || continue
+  if grep -qE '推送与合并由用户明确触发|不自动 push 或合并|不自行合并主分支|合并到主干或其他分支|合并.*必须由用户明确触发' "$f"; then
+    bad "DEV-257 $(basename "$f") 生成物仍残留旧合并门禁"
+  else
+    ok "DEV-257 $(basename "$f") 生成物无旧合并门禁"
+  fi
+done
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

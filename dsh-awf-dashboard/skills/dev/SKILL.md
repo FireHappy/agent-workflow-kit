@@ -98,7 +98,7 @@ metrics: trigger_rate, adherence_rate, rework_rate, verification_rate, user_remi
    - 同一分支只能被一个 worktree 检出；开工前先看 `git worktree list`，别人占着的检出不要动、不要 `git switch`。
 3. **Worker 会话 cwd 保持目标项目主目录**：不要把 worktree 注册成新项目 / 新工作区（`awf register` / DSH 工作区 / 工会都按主目录匹配，`[awf]` 会话池还按 cwd 复用）。任务包写 worktree 绝对路径，进入后在 worktree 内操作（`cd <worktree> && ...` 或 `git -C <worktree> ...`）。在链接 worktree 内跑 `awf bootstrap` / `awf register` 一律不写工会（已登记则保持主检出登记，未登记也不新建）并提示；要新增 / 刷新工会回主目录跑 `awf register`。
 4. 实现、验证、独立复核都在 worktree 内进行；提交只到任务分支，本地 commit，不 push。
-5. 验收通过后按 0.3 等明确确认再合入；合并后清理 worktree 与临时分支。破坏性操作（reset/rebase/tag 移动）前先留保险分支 `backup/<task>-<date>`。
+5. 验证 + 独立复核 PASS 后按 0.3 **自动合入**并清理 worktree 与临时分支（无需再等老板 / Manager 确认）。破坏性操作（reset/rebase/tag 移动）前先留保险分支 `backup/<task>-<date>`。
 
 ### 0.2 验证设备加锁（单机串行，强制）
 
@@ -121,17 +121,19 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - 设备名用稳定逻辑名（`station3`），只允许字母数字与 `. _ -`，不要用 IP 当名字；
 - `~/.agents/skills/dev` 是 kit 仓库 `dsh-awf-dashboard/skills/dev/` 的软链（`./install.sh` 生成），改 kit 源即生效，不需要重装。
 
-### 0.3 完成后先存分支，等确认再合入并清理（强制）
+### 0.3 完成后自动合入并清理（验证 + 独立复核 PASS 后，强制）
 
-在任务 worktree 里做完、验证通过后：
+在任务 worktree 里做完、验证通过并取得独立复核 PASS 后：
 
 1. 在 worktree 内提交到任务分支：`git -C <worktree> add -A && git -C <worktree> commit -m "<type>(<scope>): <说明>"`；
-2. **不合并主分支、不 push、不打 tag**；回报用户：目标项目任务 ID、账本状态、worktree 路径与分支名、提交号、验证结果、未验证点；
-3. 验收通过并等老板 / Manager 明确说「合吧」后才合并：
+2. **不 push、不打 tag**；回报用户：目标项目任务 ID、账本状态、worktree 路径与分支名、提交号、验证结果、未验证点；
+3. **验证 + 独立复核 PASS 后自动合入主分支并清理，无需再等老板 / Manager 确认**：
+   - 先确认主分支没有别的会话正在并行改 / 在途合入；有就先协调，避免同时移动主分支指针；
    - 任务分支同步最新主分支：`git -C <worktree> rebase <主分支>`，有冲突在 worktree 内解决并复跑校验；
    - 合入主分支：主检出 `git -C <repo> merge --ff-only <任务分支>`（按需 `--no-ff`）；
    - 主分支（主检出）复跑校验：`awf status` → `check_workflow.sh` → 本地 commit；
-   - 清理：`git -C <repo> worktree remove <worktree>` + `git -C <repo> branch -d <任务分支>`。
+   - 清理：`git -C <repo> worktree remove <worktree>` + `git -C <repo> branch -d <任务分支>`；
+   - 合入后回报最终 commit hash、主分支校验输出与未验证点。
 
 > 「主分支」按项目定：多数项目是 `main`，kit 仓库是 `dev`——不要硬编码 `main`。
 
@@ -243,7 +245,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - [ ] 写任务默认一任务一 worktree + 任务分支（`feat/<任务ID>-<slug>`，基线最新主分支）；纯只读不建；不在主检出切分支做并行开发
 - [ ] Worker 会话 cwd 保持目标项目主目录，worktree 不注册成新项目 / 新工作区（任务包写 worktree 路径，在 worktree 内操作）
 - [ ] 真机验证前 `device-lock.sh acquire <device>`，结束 `release`；抢不到先做无设备的活
-- [ ] 开发完成先提交到任务分支、回报 worktree 路径/分支/提交号，**等老板 / Manager 明确确认再合并**（不擅自 push / 合并；确认后 sync 主分支→merge→主分支复跑→清理 worktree）
+- [ ] 开发完成先提交到任务分支、回报 worktree 路径/分支/提交号；**验证 + 独立复核 PASS 后自动合入**（rebase → merge → 主分支复跑 → 清理 worktree；无需老板 / Manager 再确认；不 push）
 - [ ] 按状态机推进，每步更新任务块「状态 / 最近更新 / 下一步」
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
@@ -258,7 +260,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - 手改 `### Execution Log`：该节只由 `awf log` 追加，历史行不改写
 - 不主动建任务；「删除」只认用户原话 + 二次确认；暂停 / 取消 / 结案不互相替代，含糊先反问
 - 不自动 push、不改写历史
-- 不在主检出上切分支做并行开发；不跳过设备锁直接装包/验证；开发完成后不自行合并主分支
+- 不在主检出上切分支做并行开发；不跳过设备锁直接装包/验证；写任务完成后，worktree 分支在验证 + 独立复核 PASS 后按 0.3 自动合入主分支（无需二次确认）
 
 ## 无技能环境兜底
 

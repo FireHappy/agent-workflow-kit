@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:3e381de4 -->
+<!-- awf:begin v1 digest:c11e41a2 -->
 # agent-workflow-kit
 
 生成、安装与校验 agent 工作流框架的脚手架（任务账本 / 流程规范 / 根入口）
@@ -19,7 +19,7 @@
 - 状态只写 `active` / `blocked` / `review` / `verify` / `handoff`
 - 一个任务块只有一个 Owner；并行任务必须写清修改范围
 - 归档后必须跑通过校验；`status.md` 必须由 `awf status` 刷新后才算完成
-- 只允许本地 commit，**禁止 push**；推送与合并由用户明确触发
+- 只允许本地 commit，**禁止 push**；推送由用户明确触发；写任务的 worktree 分支在验证 + 独立复核 PASS 后按下方规范自动合入主分支
 - 未验证的判断只能写“待确认”，不能写成结论
 - 验证命令不可用时，必须在任务块里写明阻塞原因，并置为 `blocked`
 - 改任务正文必配一条 `awf log`（收工三步：改正文 → awf log → 回读末行）；`### Execution Log` 只由 awf 追加，禁止手改
@@ -62,7 +62,7 @@
 - 涉及仓库写入的任务默认在独立 worktree + 任务分支里做：基线用最新主分支（kit 是 `dev`，多数项目 `main`），分支 `feat/<任务ID>-<slug>`，路径 `<repo>.worktrees/<任务ID>` 或项目约定目录；纯查询 / 只读任务不建 worktree
 - 实现、验证（check / smoke / test）和独立复核都在 worktree 内完成；只本地 commit 到任务分支，不 push
 - Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区；任务包写 worktree 路径，在 worktree 内操作
-- 验收通过并等老板 / Manager 明确确认后：同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+- 验证 + 独立复核 PASS 后自动合入（无需老板 / Manager 再次确认）：同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
 - 细则见 `agent-workflow-scaffold/references/workflow-contract.md` 的「工作树隔离」与各流程技能
 
 ## 跨项目
