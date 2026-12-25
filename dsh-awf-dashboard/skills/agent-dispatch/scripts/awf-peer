@@ -5,6 +5,8 @@
 OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消息。
 
   awf-peer list [--project DIR] [--client opencode|dsh|codex] [--json]
+  awf-peer pool [--project DIR] [--json]                # 查看项目级 [awf] 会话复用池
+  awf-peer send --pool "任务内容" [--project DIR] [--sender NAME] [--title "新标题"]
   awf-peer send <client>:<session_id> "任务内容" [--wait] [--timeout 600]
   awf-peer send <client>:<session_id> "任务内容" [--title "新标题"]    # 复用会话时改名
   awf-peer send --worker <name> "任务内容" [--project DIR] [--wait]   # 按优先级选客户端绑定
@@ -13,6 +15,12 @@ OpenCode / DSH / Codex 会话，并可按 task_id 等待结果或读取最近消
   awf-peer status [<task_id>] [--json]
 
 状态保存在 ~/.agents/.awf-peer/（可用 AWF_PEER_HOME 覆盖）。
+
+项目级 [awf] 会话复用池（DEV-253 / DEV-005）：`send --pool` 在「cwd=目标项目、
+标题以 [awf] 开头、已归入项目 DSH 工作区组、未归档」的 DSH 会话里自动挑一个 idle 的
+复用，改名 `[awf] [派发者] [任务短标题]` 后派发；running 的会话一律不占用。无 idle 时
+按 state/fallback 区分：busy（全忙）→ 等待，不得转 default-worker；ungrouped → blocked；
+no-worker（无可用 [awf] 会话）→ 才由 Manager 走 default-worker 兜底。不自动新建。
 """
 from __future__ import annotations
 
@@ -1036,6 +1044,386 @@ def dsh_ensure_workspace_member(api: DshApi, project: str, session_id: str) -> N
         raise PeerError(f"DSH 会话 {session_id} 归入工作区 {workspace_id} 后仍未出现在成员列表")
 
 
+# ---------------------------------------------------------------------------
+# 项目级 [awf] 会话复用池（DEV-253 / DEV-005）
+#
+# 池 = cwd 属于目标项目 + 标题以 [awf] 开头 + 已在项目 DSH 工作区 sessionIds 里。
+# 历史派发者段（[im] / [uxrsample] / [rokidsystemcomponent] …）不重要，一律可复用。
+# DSH 没有把已有会话挂进工作区的 RPC，未归组（ungrouped）的会话不放回池里，
+# 也不会被静默归组——直接列出来，由人处理。
+# ---------------------------------------------------------------------------
+
+AWF_TITLE_PREFIX = "[awf]"
+POOL_SENDER_LIMIT = 20
+POOL_TASK_TITLE_LIMIT = 60
+DEFAULT_POOL_CLAIM_TTL = 120.0
+POOL_SENDER_RE = re.compile(r"(?m)^\s*(?:[-*]\s*)?派发者\s*[：:]\s*(.+?)\s*$")
+
+
+def is_awf_title(title) -> bool:
+    return str(title or "").strip().startswith(AWF_TITLE_PREFIX)
+
+
+def awf_title_sender(title) -> str:
+    """`[awf] [派发者] [任务短标题]` → 派发者；老式标题 `[awf] xxx` 返回空串。"""
+    stripped = str(title or "").strip()
+    if not stripped.startswith(AWF_TITLE_PREFIX):
+        return ""
+    rest = stripped[len(AWF_TITLE_PREFIX):].strip()
+    if rest.startswith("["):
+        end = rest.find("]")
+        if end > 0:
+            return rest[1:end].strip()
+    return ""
+
+
+def clean_pool_text(value, limit: int) -> str:
+    text = re.sub(r"[`*_\[\]（）()「」【】]+", "", str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip(" -—:：·")
+    return text[:limit].strip()
+
+
+def pool_session_title(sender, task_title) -> str:
+    sender_clean = clean_pool_text(sender, POOL_SENDER_LIMIT) or "awf"
+    task_clean = clean_pool_text(task_title, POOL_TASK_TITLE_LIMIT) or "任务"
+    return f"{AWF_TITLE_PREFIX} [{sender_clean}] [{task_clean}]"
+
+
+def resolve_pool_sender(message, override: str = "") -> str:
+    """派发者：--sender > 票据的「派发者：」行 > 当前工作目录名。"""
+    if str(override or "").strip():
+        return str(override).strip()
+    match = POOL_SENDER_RE.search(str(message or ""))
+    if match and match.group(1).strip():
+        return match.group(1).strip()
+    return os.path.basename(os.path.realpath(os.getcwd())) or "awf"
+
+
+def derive_pool_task_title(message) -> str:
+    """从任务包里取一行当短标题：显式「任务：」行 > Markdown 标题 > 【…】标题行 > 首行。"""
+    lines = [line.strip() for line in str(message or "").splitlines() if line.strip()]
+    for line in lines:
+        match = re.match(r"^(?:[-*]\s*)?(?:任务|标题)\s*[：:]\s*(.+)$", line)
+        if match:
+            return match.group(1).strip()
+    for line in lines:
+        if line.startswith("#"):
+            text = line.lstrip("#").strip()
+            if text:
+                return text
+    for line in lines:
+        if line.startswith("【") and line.endswith("】"):
+            return line.strip("【】").strip()
+    for line in lines:
+        if line[0] in "|-*>```":
+            continue
+        return line
+    return "任务"
+
+
+def resolve_pool_title(title_arg, sender, message) -> str:
+    title = str(title_arg or "").strip()
+    if title.startswith(AWF_TITLE_PREFIX):
+        return title
+    return pool_session_title(sender, title or derive_pool_task_title(message))
+
+
+def pool_claims_path() -> Path:
+    return state_home() / "pool_claims.json"
+
+
+def pool_claim_ttl() -> float:
+    try:
+        return float(os.environ.get("AWF_PEER_POOL_CLAIM_TTL", str(DEFAULT_POOL_CLAIM_TTL)))
+    except ValueError:
+        return DEFAULT_POOL_CLAIM_TTL
+
+
+def load_pool_claims() -> dict:
+    try:
+        data = json.loads(pool_claims_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    claims = data.get("claims") if isinstance(data, dict) else None
+    return claims if isinstance(claims, dict) else {}
+
+
+def save_pool_claims(claims: dict) -> None:
+    atomic_write_json(pool_claims_path(), {"claims": claims})
+
+
+def pool_claim_active(claim) -> bool:
+    if not isinstance(claim, dict):
+        return False
+    if int(claim.get("expires_at") or 0) <= now_ms():
+        return False
+    task_id = claim.get("task_id")
+    if task_id:
+        try:
+            task = load_task(str(task_id))
+        except PeerError:
+            return False
+        if task.get("status") in ("done", "error"):
+            return False
+    return True
+
+
+def record_pool_claim(session_id: str, task_id: str, sender: str, title: str) -> None:
+    claims = load_pool_claims()
+    claims[session_id] = {
+        "at": now_ms(),
+        "expires_at": now_ms() + int(pool_claim_ttl() * 1000),
+        "task_id": task_id,
+        "sender": sender,
+        "title": title,
+    }
+    save_pool_claims(claims)
+
+
+def remove_pool_claim(session_id: str) -> None:
+    if not session_id:
+        return
+    claims = load_pool_claims()
+    if session_id in claims:
+        claims.pop(session_id, None)
+        save_pool_claims(claims)
+
+
+@contextmanager
+def pool_lock(project: str):
+    """同一项目的池选取串行化：两个并发派发不会挑中同一个 idle 会话。"""
+    lock_dir = state_home() / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha1(os.path.realpath(project).encode("utf-8")).hexdigest()[:12]
+    lock_path = lock_dir / ("pool-" + digest + ".lock")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def pool_entry(row: dict, status: str) -> dict:
+    title = dsh_title(row)
+    return {
+        "session_id": str(row.get("sessionId") or ""),
+        "title": title,
+        "sender": awf_title_sender(title),
+        "status": status,
+        "updated_at": row.get("updatedAt") or 0,
+    }
+
+
+def dsh_archived_session_ids() -> set:
+    """DSH 已归档会话 id 集（只读 DSH 本地 store）。
+
+    DSH 只通过 workspace/follow 流暴露归档集，没有 unary 查询 RPC；
+    这里读 DSH 自己的持久化文件 $DSH_HOME/storages/workspace.json 的
+    global.archivedSessionIds。读不到就返回空集（不阻断池查询）。
+    已归档会话的回合会被 DSH 的 ArchivedSessionGate 拒绝（turn/end blocked），
+    所以它们不能作为复用候选。
+    """
+    home = os.environ.get("DSH_HOME") or str(Path.home() / ".dsh")
+    path = Path(home) / "storages" / "workspace.json"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(state, dict):
+        return set()
+    global_state = state.get("global") if isinstance(state.get("global"), dict) else {}
+    archived = global_state.get("archivedSessionIds")
+    if not isinstance(archived, list):
+        return set()
+    return {str(item) for item in archived if item}
+
+
+def dsh_pool_snapshot(api: DshApi, project: str) -> dict:
+    """项目级 [awf] 会话池快照：idle / running / claimed / ungrouped / skipped_self。
+
+    只查询（workspace/create 幂等取项目工作区），不翻译任何会话、不占 running、
+    不新建；候选为空时不碰工作区。返回 available / fallback 供调用方决策。
+    """
+    rows = api.sessions()
+    snapshot = {
+        "ok": True,
+        "project": project,
+        "pool_total": 0,
+        "workspace_id": "",
+        "workspace_session_count": 0,
+        "idle": [],
+        "running": [],
+        "claimed": [],
+        "ungrouped": [],
+        "archived": [],
+        "skipped_self": [],
+        "available": False,
+        "state": "",
+        "fallback": None,
+    }
+    pool_rows = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("sessionId"):
+            continue
+        if not path_in_project(dsh_cwd(row), project):
+            continue
+        if not is_awf_title(dsh_title(row)):
+            continue
+        pool_rows.append(row)
+    snapshot["pool_total"] = len(pool_rows)
+    if not pool_rows:
+        snapshot["state"], snapshot["fallback"] = pool_selection_state(snapshot)
+        return snapshot
+
+    value = api.rpc("workspace/create", {"request": {"path": project}}, timeout=30)
+    workspace = value.get("workspace") if isinstance(value, dict) else None
+    if not isinstance(workspace, dict):
+        raise PeerError("DSH workspace/create 未返回工作区")
+    members = {str(item) for item in (workspace.get("sessionIds") or [])}
+    snapshot["workspace_id"] = str(workspace.get("workspaceId") or "")
+    snapshot["workspace_session_count"] = len(members)
+
+    claims = load_pool_claims()
+    claims_changed = False
+    for session_id in list(claims.keys()):
+        if not pool_claim_active(claims.get(session_id)):
+            claims.pop(session_id, None)
+            claims_changed = True
+    archived_ids = dsh_archived_session_ids()
+    self_session = os.environ.get("DSH_SESSION_ID") or ""
+    for row in pool_rows:
+        session_id = str(row["sessionId"])
+        if session_id in archived_ids:
+            snapshot["archived"].append(pool_entry(row, "archived"))
+            continue
+        if self_session and session_id == self_session:
+            snapshot["skipped_self"].append(pool_entry(row, "skipped_self"))
+            continue
+        if session_id not in members:
+            snapshot["ungrouped"].append(pool_entry(row, "ungrouped"))
+            continue
+        if row.get("running"):
+            if session_id in claims:
+                claims.pop(session_id, None)
+                claims_changed = True
+            snapshot["running"].append(pool_entry(row, "running"))
+        elif session_id in claims:
+            snapshot["claimed"].append(pool_entry(row, "claimed"))
+        else:
+            snapshot["idle"].append(pool_entry(row, "idle"))
+    if claims_changed:
+        save_pool_claims(claims)
+    for bucket in ("idle", "running", "claimed", "ungrouped", "archived", "skipped_self"):
+        snapshot[bucket].sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    snapshot["available"] = bool(snapshot["idle"])
+    snapshot["state"], snapshot["fallback"] = pool_selection_state(snapshot)
+    return snapshot
+
+
+def pool_selection_state(snapshot: dict) -> tuple:
+    """池选择结论：(state, fallback)。
+
+    - idle         → 有可复用会话，正常 --pool 复用（fallback=None）。
+    - busy         → 有 [awf] 会话但 running / claimed 全忙 → **等待**（fallback="wait"），
+                     不得因 busy 转 default-worker（default-worker 只在没有专属 Worker 时用）。
+    - ungrouped    → 有 [awf] 会话但都不在项目 DSH 工作区（当前 DSH 无 attach RPC）
+                     → 阻断（fallback="blocked"），不是「没有 Worker」。
+    - no-worker    → 没有任何可用的 [awf] 专属 Worker（池为空或只剩已归档/self）
+                     → Manager 才可走 default-worker 兜底（fallback="default-worker"）。
+    """
+    if snapshot.get("idle"):
+        return "idle", None
+    if snapshot.get("running") or snapshot.get("claimed"):
+        return "busy", "wait"
+    if snapshot.get("ungrouped"):
+        return "ungrouped", "blocked"
+    return "no-worker", "default-worker"
+
+
+def pool_no_idle_message(snapshot: dict) -> str:
+    project = snapshot.get("project") or ""
+    state = snapshot.get("state") or "no-worker"
+    counts = "池 %d 个：idle %d / running %d / claimed %d / 未归组 %d / 已归档 %d" % (
+        snapshot.get("pool_total") or 0,
+        len(snapshot.get("idle") or []),
+        len(snapshot.get("running") or []),
+        len(snapshot.get("claimed") or []),
+        len(snapshot.get("ungrouped") or []),
+        len(snapshot.get("archived") or []),
+    )
+    if state == "busy":
+        parts = [
+            f"项目 {project} 的 [awf] 会话池全部繁忙（{counts}）。",
+            "等待其空闲：排队等待通知，或用 `awf-peer pool --project ...` 轮询 / 对已有任务 `awf-peer wait`。",
+            "**不得因 busy 转 default-worker**（default-worker 只在目标项目没有任何专属 Worker、需求与现有 Worker 无关时才用）；不占用 running 会话、不自动新建。",
+        ]
+    elif state == "ungrouped":
+        parts = [
+            f"项目 {project} 的 [awf] 会话都不在项目 DSH 工作区（{counts}）。",
+            "当前 DSH 没有把已有会话 attach 进工作区的 RPC；这不属于「没有 Worker」，**不要转 default-worker**。",
+            "重启 DSH 时 bootstrap 会按 cwd 把这类会话归进项目工作区，之后可复用；或由用户在 DSH 里处理。",
+        ]
+    else:
+        parts = [
+            f"项目 {project} 没有可用的 [awf] 专属 Worker 会话（{counts}）。",
+            "目标项目没有任何专属 Worker 时，Manager 才可走 default-worker 兜底（reason: no-worker / unrelated）；awf-peer 不占用 running 会话、不自动新建。",
+        ]
+    candidates = (snapshot.get("running") or []) + (snapshot.get("claimed") or []) + (snapshot.get("ungrouped") or [])
+    if candidates:
+        parts.append("候选（占用中或未归组，不可复用）：")
+        for item in candidates[:10]:
+            parts.append("- %s [%s] %s" % (
+                item.get("session_id"), item.get("status"), short_text(item.get("title"), 60),
+            ))
+    archived_items = snapshot.get("archived") or []
+    if archived_items:
+        parts.append("已归档（DSH ArchivedSessionGate 会让其回合 blocked，不参与复用；需要的话先在 DSH 取消归档）：")
+        for item in archived_items[:10]:
+            parts.append("- %s [archived] %s" % (
+                item.get("session_id"), short_text(item.get("title"), 60),
+            ))
+    return "\n".join(parts)
+
+def print_pool(snapshot: dict) -> None:
+    print(f"project: {snapshot.get('project')}")
+    print(f"workspace: {snapshot.get('workspace_id') or '（无）'}")
+    print("pool: %d  (idle %d / running %d / claimed %d / ungrouped %d / archived %d / skipped-self %d)" % (
+        snapshot.get("pool_total") or 0,
+        len(snapshot.get("idle") or []),
+        len(snapshot.get("running") or []),
+        len(snapshot.get("claimed") or []),
+        len(snapshot.get("ungrouped") or []),
+        len(snapshot.get("archived") or []),
+        len(snapshot.get("skipped_self") or []),
+    ))
+    labels = (
+        ("idle", "idle（可复用）"),
+        ("running", "running（忽略，不占用）"),
+        ("claimed", "claimed（已被 awf-peer 占用）"),
+        ("ungrouped", "ungrouped（未归入项目工作区，不可复用）"),
+        ("archived", "archived（DSH 已归档，不参与复用）"),
+        ("skipped_self", "skipped_self（当前会话自身）"),
+    )
+    for bucket, label in labels:
+        items = snapshot.get(bucket) or []
+        if not items:
+            continue
+        print(f"[{bucket}] {label}：")
+        for item in items:
+            print("  %s  %s  %s" % (
+                item.get("session_id"), iso_time(item.get("updated_at")),
+                short_text(item.get("title"), 70),
+            ))
+    if snapshot.get("idle"):
+        print("reusable: " + str(snapshot["idle"][0].get("session_id")))
+    else:
+        print(pool_no_idle_message(snapshot))
+
+
 def dsh_send(task: dict, message: str) -> None:
     project = task["project"]
     sid = task["session_id"]
@@ -1569,6 +1957,9 @@ def wait_task(task: dict, timeout: int) -> tuple:
             detail = str(fresh.get("result") or fresh.get("error") or "")
         else:
             status, detail = _wait_task_inner(fresh, timeout)
+        if status in ("done", "error") and isinstance(fresh.get("pool"), dict):
+            # 池会话进入终态才解除本地占用；timeout 仍算占用（可能还在跑），等 TTL 过期
+            remove_pool_claim(str(fresh.get("session_id") or ""))
         deliver_reply(fresh, status, detail)
         save_task(fresh)
         task.clear()
@@ -1694,20 +2085,38 @@ def cmd_watch(args) -> int:
     return 0
 
 
+def cmd_pool(args) -> int:
+    """查看项目级 [awf] 会话复用池：idle / running / claimed / 未归组。"""
+    project = normalize_project(args.project)
+    api, _ = dsh_connect()
+    snapshot = dsh_pool_snapshot(api, project)
+    if args.json:
+        print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+    else:
+        print_pool(snapshot)
+    return 0
+
+
 def cmd_send(args) -> int:
     project = normalize_project(args.project)
     selected = None
+    if args.worker and args.pool:
+        raise PeerError("--worker 与 --pool 只能二选一：--worker 按 Worker 标题匹配，--pool 选项目级 [awf] 会话池")
     if args.worker:
         # 用 --worker 时没有必需的位置 target；argparse 会把第一个消息词放进 args.target
         parts = ([args.target] if args.target else []) + list(args.message or [])
         message = " ".join(parts).strip()
         selected = resolve_worker(project, args.worker)
         client, session_id = selected["client"], selected["session_id"]
+    elif args.pool:
+        parts = ([args.target] if args.target else []) + list(args.message or [])
+        message = " ".join(parts).strip()
+        client, session_id = "dsh", ""
     else:
         if not args.target:
-            raise PeerError("缺少目标：传 <client>:<session_id>，或用 --worker <name> 按 Worker 自动选")
+            raise PeerError("缺少目标：传 <client>:<session_id>，用 --worker <name> 按 Worker 自动选，或用 --pool 复用项目 [awf] 会话")
         client, session_id = parse_target(args.target)
-        message = " ".join(args.message).strip()
+        message = " ".join(args.message or []).strip()
     if message == "-" or not message:
         message = sys.stdin.read().strip()
     if not message:
@@ -1722,7 +2131,52 @@ def cmd_send(args) -> int:
                 reply_target = detect_caller_session()
         except PeerError as error:
             raise PeerError(f"回传目标无效：{error}")
-    task = dispatch(client, session_id, project, message, args.title)
+    if args.pool:
+        # 池选取 → 改名 → 派发 → 占用标记全程串行，避免并发派发挑中同一个 idle 会话
+        pool_sender = resolve_pool_sender(message, args.sender)
+        pool_title = resolve_pool_title(args.title, pool_sender, message)
+        with pool_lock(project):
+            api, _ = dsh_connect()
+            snapshot = dsh_pool_snapshot(api, project)
+            if not snapshot.get("idle"):
+                no_idle = pool_no_idle_message(snapshot)
+                if args.json:
+                    print(json.dumps({
+                        "ok": False, "reason": snapshot.get("state") or "no-idle", "project": project,
+                        "message": no_idle, "pool": snapshot,
+                    }, ensure_ascii=False, indent=2))
+                raise PeerError(no_idle)
+            chosen = snapshot["idle"][0]
+            session_id = str(chosen["session_id"])
+            client = "dsh"
+            task = dispatch(client, session_id, project, message, pool_title)
+            claim_mode = "running"
+            try:
+                fresh_rows = api.sessions()
+                running_now = any(
+                    isinstance(row, dict) and str(row.get("sessionId")) == session_id and row.get("running")
+                    for row in fresh_rows
+                )
+            except PeerError:
+                running_now = False
+            if running_now:
+                remove_pool_claim(session_id)
+            else:
+                # DSH 的 running 还没来得及翻转：本地 claim 兜底，防止下一次选池重复占用
+                record_pool_claim(session_id, task["task_id"], pool_sender, pool_title)
+                claim_mode = "local"
+            task["pool"] = {
+                "sender": pool_sender,
+                "title": pool_title,
+                "previous_title": chosen.get("title") or "",
+                "workspace_id": snapshot.get("workspace_id") or "",
+                "pool_total": snapshot.get("pool_total") or 0,
+                "idle_before": [str(item.get("session_id")) for item in snapshot.get("idle") or []],
+                "claim": claim_mode,
+            }
+            save_task(task)
+    else:
+        task = dispatch(client, session_id, project, message, args.title)
     if selected:
         task["worker"] = args.worker
         task["selected_by"] = selected.get("selected_by")
@@ -1731,7 +2185,7 @@ def cmd_send(args) -> int:
     if reply_target:
         task["reply"] = dict(reply_target)
         task["reply"]["state"] = "pending"
-    if selected or reply_target:
+    if selected or reply_target or args.pool:
         save_task(task)
     if args.wait:
         status, detail = wait_task(task, args.timeout)
@@ -1753,6 +2207,8 @@ def cmd_send(args) -> int:
         print(f"dispatched: {task['task_id']}")
         print(f"target: {client}:{session_id}")
         print(f"status: {task.get('status')}")
+        if task.get("pool"):
+            print(f"pool: reused {session_id}  sender: {task['pool'].get('sender')}  title: {task['pool'].get('title')}")
         if task.get("reply"):
             print(f"reply-to: {task['reply']['client']}:{task['reply']['session_id']}")
         print(f"wait: awf-peer wait {task['task_id']} --timeout {args.timeout}")
@@ -1830,9 +2286,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--json", action="store_true")
     p_list.set_defaults(func=cmd_list)
 
+    p_pool = sub.add_parser("pool", help="查看项目级 [awf] 会话复用池（idle / running / 未归组）")
+    p_pool.add_argument("--project", help="项目目录（默认当前目录/git 根）")
+    p_pool.add_argument("--json", action="store_true")
+    p_pool.set_defaults(func=cmd_pool)
+
     p_send = sub.add_parser("send", help="向已有会话或 Worker 派发任务（默认异步，--wait 同步取结果）")
-    p_send.add_argument("target", nargs="?", help="<client>:<session_id>；用 --worker 时省略")
+    p_send.add_argument("target", nargs="?", help="<client>:<session_id>；用 --worker / --pool 时省略")
     p_send.add_argument("--worker", help="按会话标题/session id 匹配 Worker，并按客户端优先级选择空闲会话")
+    p_send.add_argument("--pool", action="store_true", help="复用项目级 [awf] 空闲会话（cwd=项目、标题 [awf] 开头、已在项目 DSH 工作区）")
+    p_send.add_argument("--sender", help="--pool 改名用的派发者（默认：票据「派发者：」行，否则当前目录名）")
     p_send.add_argument("message", nargs="*", help="任务内容；传 - 从 stdin 读取")
     p_send.add_argument("--project", help="项目目录（默认当前目录/git 根）")
     p_send.add_argument("--wait", action="store_true", help="等待任务完成并输出结果")

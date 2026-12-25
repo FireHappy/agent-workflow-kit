@@ -47,6 +47,10 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 # 复用已有常驻会话时顺手改标题，说明它现在负责什么
 "$DISPATCH/awf-peer" send --worker dsh-worker "继续处理 xxx" --title "[awf] xxx 验收" --project ~/Documents/GitHub/xxx
 
+# 看项目级 [awf] 会话复用池；有 idle 就用 send --pool 自动复用（无需手挑 session）
+"$DISPATCH/awf-peer" pool --project ~/Documents/GitHub/xxx
+"$DISPATCH/awf-peer" send --pool "<任务包正文>" --project ~/Documents/GitHub/xxx --sender agent-manager
+
 # 等结果 / 读最近消息 / 看派发任务
 "$DISPATCH/awf-peer" wait p-20261224-xxxxxx --timeout 600
 "$DISPATCH/awf-peer" read dsh:session-xxx --last 5
@@ -70,6 +74,21 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 - 结果回传：`send` 默认把任务完成/失败/超时的结果（task_id、状态、摘要）回传到发起会话（自动识别 `DSH_SESSION_ID` / `OPENCODE_SESSION_ID` / `CODEX_THREAD_ID`）；`--reply-to <client>:<session>` 可覆盖，`--no-reply` 关闭。异步派发由 watcher 回传（`AWF_PEER_WATCH_TIMEOUT`，默认 3600s）；同一 task+状态幂等，只回发起会话，不误投同项目的其他会话
 - `send` 默认异步，`--wait` 同步；退出码：`0` 成功 / `1` 失败 / `2` 超时
 - 会话保持独立；不要把任务同时派给同一 Worker 的多个客户端绑定
+
+### 项目级 [awf] 会话复用池（`pool` / `send --pool`）
+
+跨项目派发不需要（也不应该）由 Manager 手挑具体 session：每个项目自己的历史 `[awf]` 会话就是它的复用池。
+
+- **池的判定**（`awf-peer pool --project <目录>`）：DSH 会话 `cwd` 属于目标项目、标题以 `[awf]` 开头、已在项目 DSH 工作区的 `sessionIds` 里、且不是 DSH 已归档会话。历史派发者段（`[im]` / `[uxrsample]` / `[rokidsystemcomponent]` …）不影响，全部算可复用池。
+- **自动复用**（`send --pool "<任务包正文>" --project <目录>`）：自动挑 `updated_at` 最新的空闲会话 → 先把标题改成 `[awf] [当前派发者] [任务短标题]`（DSH `session/rename`）→ 再 `session/prompt` 派发任务包。派发者默认取任务包的「派发者：」行，否则取当前目录名，可用 `--sender` 覆盖；短标题默认取「任务：」行 / Markdown 标题 / 首行，可用 `--title` 覆盖（显式 `[awf]…` 原样使用）。`task.pool` 落盘 `sender` / `title` / `previous_title` / `workspace_id` / `claim`。
+- **不重复占用**：DSH `running` 的会话永不被选中、也不会被改名占用；`prompt` 后 DSH `running` 尚未翻转成 true 的，写本地 claim（`$AWF_PEER_HOME/pool_claims.json`，TTL `AWF_PEER_POOL_CLAIM_TTL` 默认 120s）挡住下一次选取；任务 `done` / `error` 才释放 claim（`timeout` 保持 claim 到 TTL）。同一项目的池选取用文件锁串行，两个并发派发不会命中同一个 idle 会话。
+- **无 idle 的三种结论**（`send --pool` 退出码 1，`--json` 时 stdout 给 `{"ok": false, "reason": "<busy|no-worker|ungrouped>", "pool": {...}}`，stderr 给候选与结论；池快照含 `state` / `fallback` 字段与 `idle` / `running` / `claimed` / `ungrouped` / `archived` / `skipped_self` 桶）：
+  - `busy`（池里有 `[awf]` 会话、但全是 running / claimed）→ **等待其空闲**：Manager 排队等通知，或 `awf-peer pool` 轮询 / `awf-peer wait`；`fallback: "wait"`。**不得因 busy 转 default-worker**（default-worker 是 Manager 专属兜底，只在目标项目没有任何专属 Worker、需求与现有 Worker 无关时用），不占用 running 会话、不自动新建。
+  - `ungrouped`（有 `[awf]` 会话但都不在项目 DSH 工作区）→ `fallback: "blocked"`；当前 DSH 没有 attach 已有会话的 RPC，这不是「没有 Worker」，**不要转 default-worker**；重启 DSH 让 bootstrap 归组后再复用，或交用户处理。
+  - `no-worker`（池为空，或只剩 archived / skipped_self）→ `fallback: "default-worker"`；目标项目没有任何专属 Worker 时 Manager 才可走 default-worker 兜底（reason: no-worker / unrelated）。
+  任何情况下都**不占用 running 会话、不自动新建会话、不改 running 会话的标题**；是否在完全无池时自动新建首个 Worker，等用户拍板。
+- **未归组（ungrouped）**：会话 `cwd` 在项目里但不在 DSH 工作区 `sessionIds` 里。当前 DSH 没有把已有会话挂进工作区的 RPC（`session/create` 只在新建时 attach），所以池不选它、也不许改 `workspace.json`；列在 `ungrouped` 桶里。重启 DSH 时 bootstrap 会把这类 cwd 明确的会话归进对应工作区。
+- **已归档（archived）**：DSH `session/list` 仍会返回已归档会话且 `running=false`，但 `ArchivedSessionGate` 会让发给它的回合直接 `blocked`（不发模型请求、没有回复 —— DEV-253 实测）。所以池单列 `archived` 桶、**绝不选它**：判定读 DSH 自己的 `$DSH_HOME/storages/workspace.json` → `global.archivedSessionIds`（DSH 只在 `workspace/follow` 流里暴露归档集，没有 unary 查询 RPC）。要复用旧会话，先在 DSH 里取消归档（`workspace/unarchiveSession`）再派。`pool` 是只读查询（有池时一次幂等 `workspace/create` 取工作区，不登记任何会话），`skipped_self` 会排除当前会话自身。
 
 ## 二、Claude Code CLI：claude-run
 
@@ -116,9 +135,11 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 
 ## 四、跨项目派发
 
-1. 先看目标项目有没有对应 Worker 会话：`"$DISPATCH/awf-peer" list --project <目标目录>`；有则 `send --worker <名称> --project <目标目录>`（按上面的客户端优先级自动选绑定）。
-2. 没有常驻 Worker 时，在目标仓库里用一次性 CLI（`claude-run -C <目标目录>` 或 `codex-run -C <目标目录>`）执行，不要直接在当前会话改目标仓库。
-3. 需要写代码时默认用独立 worktree/分支或在目标项目自己的会话中执行；派发方只做验收，不代写。
+1. 先看目标项目的 `[awf]` 会话复用池：`"$DISPATCH/awf-peer" pool --project <目标目录>`。有 `idle` 就 `send --pool "<任务包正文>" --project <目标目录>` 自动复用（自动改名 `[awf] [派发者] [任务短标题]` + 派发）；不用手挑具体 session。
+2. 池里没有 idle 时按回执的 `state` / `reason` 决策：`busy`（有 `[awf]` 会话但全在 running / claimed）→ **等待**（排队 / `awf-peer pool` 轮询 / `awf-peer wait`），不得因 busy 转 default-worker；`ungrouped` → 报给用户（当前 DSH 不能 attach 已有会话，不要转 default-worker）；`no-worker`（池为空或只剩 archived）→ 才由 Manager 走 default-worker 兜底。不要占用 running 会话、不要自己新建会话凑池。
+3. 只想找标题匹配的常驻 Worker 时，仍可 `list --project <目标目录>` + `send --worker <名称> --project <目标目录>`（按客户端优先级自动选绑定）。
+4. 没有常驻 Worker 时，在目标仓库里用一次性 CLI（`claude-run -C <目标目录>` 或 `codex-run -C <目标目录>`）执行，不要直接在当前会话改目标仓库。
+5. 需要写代码时默认用独立 worktree/分支或在目标项目自己的会话中执行；派发方只做验收，不代写。
 
 ## 五、核验与回报
 
