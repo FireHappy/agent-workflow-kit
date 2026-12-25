@@ -276,6 +276,27 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 - 解析与锚点：`awf-peer receipt <task_id>` 从任务 `result` 文本抽取最后一个合法回执 JSON，写入任务 JSON 的 `receipt`；`--anchor <Manager 锚点任务文件>` 自动写/更新 `<!-- awf:receipt:start task=… -->` … `<!-- awf:receipt:end -->` 区块（按 `task=` 匹配，一个锚点文件可放多个任务的回执；无区块则追加，幂等）；`--json` 输出标准化回执 + `missing`。Manager 侧锚点（如 agent-manager 的 DEV-xxx 任务文件）据此自动更新，不以自由文本自述为准。
 - 派发任务包必须要求 Worker 回执带全这六项；缺字段时 `awf-peer receipt --json` 的 `missing` 会列出。
 
+## 九、回执 / 通知降噪（Manager 只收可行动项，DEV-267）
+
+普通进展、重试、超时不逐条刷 Manager：**通知按任务去重、按项目聚合成 digest，Manager 只被动收可行动项，其余靠拉取**。
+
+```sh
+awf-peer inbox                 # 只列可行动项：最终完成回执 / 失败 / 超时 / 阻塞需决策
+awf-peer inbox --json          # {total, counts, items, pull{overview, task, gates}}
+awf-peer inbox --digest        # 按项目/类别聚合的一条可发摘要（替代逐条推送）
+awf-peer inbox --ack <task_id> | --ack-all   # 已读/已处理：同状态不再进收件箱、不再自动回传
+awf-peer inbox --all           # 连已处理一起回看
+awf overview [--json]          # 普通状态 / 池 / ctx% / worktree / 未合并分支：主动拉取
+awf-peer status <id> --json    # 单个任务最新状态 + result
+awf inbox                       # 账本 gate（review/verify/handoff/blocked 待拍板）
+```
+
+- **收件箱只收四类可行动项**：`final_receipt`（done 最终完成回执）、`failure`（error）、`timeout`（timeout / wait_timeout）、`needs_decision`（blocked 或 needs_decision）。`running / starting / cancelled / superseded / expired` 等普通或被取代状态不进收件箱。
+- **去重**：同任务同状态只出现一次；`--ack` 后默认隐藏，且 `deliver_reply` 跳过同状态自动回传（`reply.acked_skip`）；**已读 / 已处理 / 被取代 / 过期消息不再重复投递**。wait 超时只由 `wait` 提示一次（DEV-266 `wait_timeout`），late completion 合并进 `result` 只补发一次最终回执。
+- **聚合**：`--digest` 按项目分组、组内按四类汇总数量（同类回执 / 进展 / 超时 / 重试合并）；周期性向 Manager 汇报就用它，不要逐条转发回执。
+- **Manager 账本锚点只在关键状态变化时更新**：`awf-peer receipt <id> --anchor <Manager 票据文件>` 幂等——内容一致时不重写文件（输出「锚点未变化」），不因每条回执产生新的 Manager 任务；只在最终回执 / 阻塞需决策 / 失败超时 / 验收 gate 写锚点并回报。
+- 自动回传仍是一次性的（`sent_statuses` 去重）；不要为每条协调消息额外 `send` 给 Manager。普通状态去 `awf overview` / `awf-peer status <id> --json` 拉取。
+
 ## 禁止事项
 
 - 不要在目标项目里直接改代码后冒充已派发；写入由目标会话/目标 worker 在自己的工作区完成

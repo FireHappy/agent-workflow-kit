@@ -3139,3 +3139,115 @@ test('DEV-263 awf-peer role：角色解析 / 发起方角色 / dispatch_allowed 
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
 })
+
+test('DEV-267 awf-peer inbox：只列可行动项 / digest 聚合 / ack 已读', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'awf-peer-inbox-'))
+  const env = { ...process.env, AWF_PEER_HOME: home }
+  const now = Date.now()
+  mkdirSync(join(home, 'tasks'), { recursive: true })
+  const mk = (task) => writeFileSync(join(home, 'tasks', task.task_id + '.json'), JSON.stringify({
+    client: 'dsh', session_id: 'ses', project: '/tmp/proj', message: 'do', status: 'running',
+    created_at: now, updated_at: now, result: null, error: null, ...task,
+  }))
+  try {
+    mk({ task_id: 'p-done', status: 'done', result: 'all good', ticket: 'DEV-900' })
+    mk({ task_id: 'p-err', status: 'error', error: 'boom' })
+    mk({ task_id: 'p-to', status: 'timeout' })
+    mk({ task_id: 'p-block', status: 'blocked', error: 'need boss' })
+    mk({ task_id: 'p-run', status: 'running' })
+    mk({ task_id: 'p-cancel', status: 'cancelled' })
+    mk({ task_id: 'p-sup', status: 'superseded' })
+    mk({ task_id: 'p-exp', status: 'expired' })
+
+    const inbox = await runPeer(['inbox', '--json'], env, home)
+    assert.equal(inbox.code, 0, inbox.stderr)
+    const body = JSON.parse(inbox.stdout)
+    assert.equal(body.total, 4)
+    assert.deepEqual(body.counts, { final_receipt: 1, failure: 1, timeout: 1, needs_decision: 1 })
+    assert.deepEqual(body.items.map((item) => item.task_id).sort(),
+      ['p-block', 'p-done', 'p-err', 'p-to'])
+    assert.ok(!body.items.some((item) => ['p-run', 'p-cancel', 'p-sup', 'p-exp'].includes(item.task_id)),
+      '运行中/已取消/被取代/过期不得进 Manager 收件箱')
+    assert.equal(body.pull.overview, 'awf overview [--json]')
+    assert.equal(body.pull.gates, 'awf inbox')
+    const doneItem = body.items.find((item) => item.task_id === 'p-done')
+    assert.equal(doneItem.class, 'final_receipt')
+    assert.equal(doneItem.ticket, 'DEV-900')
+
+    const text = await runPeer(['inbox'], env, home)
+    assert.equal(text.code, 0, text.stderr)
+    assert.match(text.stdout, /awf-peer inbox · 待处理 4 项/)
+    assert.match(text.stdout, /最终完成回执/)
+    assert.match(text.stdout, /阻塞\/需决策/)
+    assert.match(text.stdout, /awf-peer inbox --ack/)
+
+    const digest = await runPeer(['inbox', '--digest'], env, home)
+    assert.equal(digest.code, 0, digest.stderr)
+    assert.match(digest.stdout, /待处理 4 项/)
+    assert.match(digest.stdout, /\[最终完成回执\] 1 项/)
+    assert.match(digest.stdout, /\[失败需处理\] 1 项/)
+    assert.match(digest.stdout, /\[超时需处理\] 1 项/)
+    assert.match(digest.stdout, /\[阻塞\/需决策\] 1 项/)
+    assert.match(digest.stdout, /\/tmp\/proj/)
+
+    // 已读/已处理 ack：同状态不再进收件箱；--all 仍可看到
+    const ack = await runPeer(['inbox', '--ack', 'p-done'], env, home)
+    assert.equal(ack.code, 0, ack.stderr)
+    assert.match(ack.stdout, /p-done/)
+    const after = JSON.parse((await runPeer(['inbox', '--json'], env, home)).stdout)
+    assert.equal(after.total, 3)
+    assert.ok(!after.items.some((item) => item.task_id === 'p-done'))
+    const all = JSON.parse((await runPeer(['inbox', '--json', '--all'], env, home)).stdout)
+    assert.equal(all.total, 4)
+    const ackStore = JSON.parse(readFileSync(join(home, 'inbox-ack.json'), 'utf8'))
+    assert.equal(ackStore['p-done'].status, 'done')
+
+    const ackAll = await runPeer(['inbox', '--ack-all'], env, home)
+    assert.equal(ackAll.code, 0, ackAll.stderr)
+    assert.equal(JSON.parse((await runPeer(['inbox', '--json'], env, home)).stdout).total, 0)
+    const empty = await runPeer(['inbox'], env, home)
+    assert.match(empty.stdout, /无待处理项/)
+
+    // --project 过滤：不匹配的项目不列
+    const other = await runPeer(['inbox', '--json', '--all', '--project', '/tmp/other'], env, home)
+    assert.equal(other.code, 0, other.stderr)
+    assert.equal(JSON.parse(other.stdout).total, 0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('DEV-267 ack 后同状态不再重复自动回传（ack-skip）', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = { ...fixture.env, AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller' }
+    const sent = await runPeer(
+      ['send', 'opencode:ses_test', 'ack skip task', '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const done = JSON.parse(sent.stdout)
+    assert.deepEqual(done.reply.sent_statuses, ['done'])
+    assert.equal(opencodeCallbacks(fixture).length, 1)
+
+    const ack = await runPeer(['inbox', '--ack', done.task_id], env, fixture.project)
+    assert.equal(ack.code, 0, ack.stderr)
+
+    // 模拟同一状态需要重发（清空 sent_statuses）：ack 之后应跳过回传，不再提醒 Manager
+    const path = join(fixture.env.AWF_PEER_HOME, 'tasks', done.task_id + '.json')
+    const task = JSON.parse(readFileSync(path, 'utf8'))
+    task.reply.sent_statuses = []
+    writeFileSync(path, JSON.stringify(task))
+
+    const waited = await runPeer(['wait', done.task_id, '--timeout', '5', '--json'], env, fixture.project)
+    assert.equal(waited.code, 0, waited.stderr)
+    assert.equal(JSON.parse(waited.stdout).status, 'done')
+    assert.equal(opencodeCallbacks(fixture).length, 1, 'ack 后同状态不得重复回传')
+    const view = JSON.parse((await runPeer(['status', done.task_id, '--json'], env, fixture.project)).stdout)
+    assert.equal(view.reply.acked_skip, 'done')
+    assert.deepEqual(view.reply.sent_statuses || [], [])
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})

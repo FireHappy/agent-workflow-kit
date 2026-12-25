@@ -99,6 +99,14 @@
 | `capability_boundary` | 能力边界（没有写 `无`） |
 
 `awf-peer receipt <task_id>` 从该任务 `result` 文本里提取最后一个合法回执 JSON 并写入任务 JSON 的 `receipt`；`--anchor <任务文件>` 把回执写入 `<!-- awf:receipt:start task=… -->` / `<!-- awf:receipt:end -->` 区块（无区块则追加），**Manager 侧锚点自动更新**、重复执行幂等；`--json` 输出标准化回执 + `missing` 缺字段列表。派发方据此逐项核验，不以自由文本自述为准。
+
+### 回执 / 通知降噪（Manager 只收可行动项，DEV-267）
+
+- **同类通知聚合**：`awf-peer inbox --digest` 按项目 / 类别把待处理项合成一条可发摘要（最终回执 / 失败 / 超时 / 需决策）；不要逐条事件、每条协调消息或每个 timeout 向 Manager 推送。
+- **Manager 收件箱只留可行动项**：`awf-peer inbox [--json]` 仅列 `final_receipt` / `failure` / `timeout` / `needs_decision`；`running / cancelled / superseded / expired` 等普通状态去 `awf overview [--json]` 或 `awf-peer status <id> --json` **拉取**。账本 gate（review / verify / handoff / blocked）看 `awf inbox`。
+- **去重与已读**：同任务同状态只列一次；`awf-peer inbox --ack <task_id>` / `--ack-all` 记已读/已处理（存 `~/.agents/.awf-peer/inbox-ack.json`），之后默认隐藏且同状态不再自动回传（`reply.acked_skip`）；被取代 / 过期消息不再重复投递。
+- **锚点只在关键状态变化时更新**：`awf-peer receipt <id> --anchor <票据文件>` 内容一致时不重写（输出「锚点未变化」）；只在最终完成回执、阻塞需决策、失败/超时需处理、验收 gate 时更新 Manager 账本锚点，不因每条回执新建 Manager 任务。
+
 ## 角色协议（worker_role，DEV-263）
 
 `project.yaml` 的 `worker_role` 取值 `manager|worker|trigger`（未填 = worker），可选 `reports_to: manager`；`awf init --worker-role` 可写、`awf check` 校验、`awf projects` / `awf find` / 工会展示角色类型（保留 role 描述）。完整协议：`references/role-protocol.md`。

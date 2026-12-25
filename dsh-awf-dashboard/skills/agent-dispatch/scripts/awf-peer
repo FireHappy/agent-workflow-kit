@@ -3813,6 +3813,11 @@ def deliver_reply(task: dict, status: str, detail: str) -> None:
         sent = []
     if status in sent:
         return
+    if inbox_acked(task):
+        # DEV-267：Manager 已读/已处理这个状态 → 不再重复回传提醒
+        reply["acked_skip"] = status
+        reply["acked_skip_at"] = now_ms()
+        return
     text = build_reply_text(task, status, detail)
     try:
         send_reply_to_caller(task, reply, text, status)
@@ -4242,11 +4247,12 @@ def atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
-def update_receipt_anchor(path: Path, block: str, task_id: str = "") -> None:
+def update_receipt_anchor(path: Path, block: str, task_id: str = "") -> bool:
     """把回执写进锚点文件的 <!-- awf:receipt:start … --> 区块；没有区块就在文件尾追加。
 
     传入 task_id 时只替换 `task=<task_id>` 的区块（同一锚点文件可放多个任务的回执）；
     找不到匹配区块就追加，不覆盖别的任务。
+    返回是否真的写了文件：内容一致（幂等重放）返回 False，不刷新 mtime。
     """
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     start = end = -1
@@ -4266,7 +4272,10 @@ def update_receipt_anchor(path: Path, block: str, task_id: str = "") -> None:
         separator = "" if (not text or text.endswith("\n")) else "\n"
         prefix = "\n" if text else ""
         new_text = text + separator + prefix + block + "\n"
+    if new_text == text:
+        return False
     atomic_write_text(path, new_text)
+    return True
 
 
 def cmd_cancel(args) -> int:
@@ -4343,20 +4352,25 @@ def cmd_receipt(args) -> int:
     task["receipt"] = fresh_receipt
     save_task(task)
     anchor_path = None
+    anchor_changed = False
     if args.anchor:
         anchor_path = Path(args.anchor).expanduser().resolve()
         if not anchor_path.is_file():
             raise PeerError("锚点文件不存在：%s" % anchor_path)
-        update_receipt_anchor(anchor_path, render_receipt_markdown(fresh_receipt, task["task_id"],
-                                                                  fresh_receipt.get("updated_at") or now_ms()),
-                              task_id=task["task_id"])
+        anchor_changed = update_receipt_anchor(
+            anchor_path, render_receipt_markdown(fresh_receipt, task["task_id"],
+                                                  fresh_receipt.get("updated_at") or now_ms()),
+            task_id=task["task_id"])
     if args.json:
         print(json.dumps(fresh_receipt, ensure_ascii=False, indent=2))
     else:
         print(render_receipt_markdown(fresh_receipt, task["task_id"],
                                       fresh_receipt.get("updated_at") or now_ms()))
         if anchor_path:
-            print("\n锚点已更新：%s" % anchor_path)
+            if anchor_changed:
+                print("\n锚点已更新：%s" % anchor_path)
+            else:
+                print("\n锚点未变化（内容一致，未重写）：%s" % anchor_path)
     if fresh_receipt.get("missing"):
         print("awf-peer: 回执缺字段：%s" % "、".join(fresh_receipt["missing"]), file=sys.stderr)
     return 0
@@ -4682,6 +4696,175 @@ def cmd_status(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# DEV-267：回执 / 通知降噪聚合（Manager 收件箱 / digest / ack）
+# ---------------------------------------------------------------------------
+
+INBOX_CLASS_LABELS = {
+    "final_receipt": "最终完成回执",
+    "failure": "失败需处理",
+    "timeout": "超时需处理",
+    "needs_decision": "阻塞/需决策",
+}
+
+
+def inbox_ack_path() -> Path:
+    return state_home() / "inbox-ack.json"
+
+
+def load_inbox_ack() -> dict:
+    try:
+        data = json.loads(inbox_ack_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_inbox_ack(store: dict) -> None:
+    atomic_write_json(inbox_ack_path(), store)
+
+
+def inbox_class(task: dict) -> Optional[str]:
+    """只把「可行动项」分出来；运行中/已取消/被取代/过期不进收件箱（走 overview / task JSON 拉）。"""
+    status = str(task.get("status") or "")
+    if status == "done":
+        return "final_receipt"
+    if status == "error":
+        return "failure"
+    if status in ("timeout", "wait_timeout"):
+        return "timeout"
+    if status == "blocked" or task.get("needs_decision") or task.get("blocked"):
+        return "needs_decision"
+    return None
+
+
+def inbox_acked(task: dict, store: Optional[dict] = None) -> bool:
+    """已读/已处理（同一状态下 ack）→ 不再进收件箱、也不再重复自动回传。"""
+    ack = store if isinstance(store, dict) else load_inbox_ack()
+    entry = ack.get(str(task.get("task_id") or ""))
+    return isinstance(entry, dict) and entry.get("status") == task.get("status")
+
+
+def inbox_item(task: dict) -> dict:
+    reply = task.get("reply") if isinstance(task.get("reply"), dict) else {}
+    receipt = task.get("receipt") if isinstance(task.get("receipt"), dict) else {}
+    return {
+        "task_id": task.get("task_id"),
+        "class": inbox_class(task),
+        "status": task.get("status"),
+        "ticket": task.get("ticket") or receipt.get("target_task_id") or "",
+        "project": task.get("project") or "",
+        "client": task.get("client"),
+        "session_id": task.get("session_id"),
+        "reply_to": ("%s:%s" % (reply.get("client"), reply.get("session_id"))) if reply.get("client") else "",
+        "updated": iso_time(task.get("updated_at")),
+        "title": task.get("title") or short_text(task.get("message"), 60),
+        "summary": short_text(task.get("result") or task.get("error") or "", 300),
+    }
+
+
+def inbox_items(project: Optional[str] = None, session: Optional[str] = None,
+                include_acked: bool = False) -> list:
+    store = load_inbox_ack()
+    items = []
+    for task in all_tasks():
+        cls = inbox_class(task)
+        if not cls:
+            continue
+        if project and os.path.realpath(str(task.get("project") or "")) != os.path.realpath(project):
+            continue
+        if session:
+            reply = task.get("reply") if isinstance(task.get("reply"), dict) else {}
+            if "%s:%s" % (reply.get("client") or "", reply.get("session_id") or "") != session:
+                continue
+        if not include_acked and inbox_acked(task, store):
+            continue
+        item = inbox_item(task)
+        item["class"] = cls
+        items.append(item)
+    items.sort(key=lambda item: (item.get("class") or "", item.get("updated") or ""))
+    return items
+
+
+def render_inbox_digest(items: list) -> str:
+    """把待处理项合成一条可发的 digest（按项目 / 类别聚合，替代逐条推送）。"""
+    if not items:
+        return "awf-peer digest：无待处理项（普通状态请走 `awf overview` / `awf-peer status <task> --json` 拉取）"
+    blocks = ["awf-peer digest · 待处理 %d 项（已读/已处理项不重复）" % len(items)]
+    groups = {}
+    for item in items:
+        groups.setdefault(item.get("project") or "(未知项目)", {}).setdefault(item.get("class") or "", []).append(item)
+    for project in sorted(groups):
+        blocks.append("")
+        blocks.append("· %s" % project)
+        for cls in ("final_receipt", "failure", "timeout", "needs_decision"):
+            bucket = groups[project].get(cls) or []
+            if not bucket:
+                continue
+            blocks.append("  [%s] %d 项" % (INBOX_CLASS_LABELS.get(cls, cls), len(bucket)))
+            for item in bucket:
+                ticket = (" %s" % item["ticket"]) if item.get("ticket") else ""
+                blocks.append("    - %s%s · %s · %s" % (item["task_id"], ticket, item.get("status"),
+                                                       item.get("title") or ""))
+    blocks.append("")
+    blocks.append("下一步：`awf-peer inbox --ack <task_id>`（或 --ack-all）标记已处理；"
+                  "普通进度用 `awf overview` / `awf-peer status <task_id> --json` 拉取。")
+    return "\n".join(blocks)
+
+
+def cmd_inbox(args) -> int:
+    store = load_inbox_ack()
+    if args.ack or args.ack_all:
+        ids = list(args.ack or [])
+        if args.ack_all:
+            ids.extend(item["task_id"] for item in inbox_items(
+                project=args.project, session=args.session, include_acked=False))
+        acked = []
+        for task_id in dict.fromkeys(ids):
+            task = load_task(task_id)
+            store[task_id] = {"status": task.get("status"), "at": now_ms()}
+            acked.append(task_id)
+        save_inbox_ack(store)
+        if args.json:
+            print(json.dumps({"acked": acked}, ensure_ascii=False, indent=2))
+        else:
+            print("已标记已处理：%s" % (", ".join(acked) if acked else "（无）"))
+        return 0
+    items = inbox_items(project=args.project, session=args.session, include_acked=args.all)
+    if args.json:
+        counts = {}
+        for item in items:
+            counts[item["class"]] = counts.get(item["class"], 0) + 1
+        print(json.dumps({
+            "generated_at": iso_time(now_ms()),
+            "counts": counts,
+            "total": len(items),
+            "items": items,
+            "pull": {"overview": "awf overview [--json]", "task": "awf-peer status <task_id> --json",
+                     "gates": "awf inbox"},
+        }, ensure_ascii=False, indent=2))
+        return 0
+    if args.digest:
+        print(render_inbox_digest(items))
+        return 0
+    if not items:
+        print("awf-peer inbox：无待处理项（普通状态请走 `awf overview` 或 `awf-peer status <task> --json` 拉取）")
+        return 0
+    print("awf-peer inbox · 待处理 %d 项（已处理/被取代/运行中状态不重复投递）" % len(items))
+    for cls in ("final_receipt", "failure", "timeout", "needs_decision"):
+        bucket = [item for item in items if item["class"] == cls]
+        if not bucket:
+            continue
+        print("[%s] %d 项" % (INBOX_CLASS_LABELS.get(cls, cls), len(bucket)))
+        for item in bucket:
+            ticket = (" " + item["ticket"]) if item.get("ticket") else ""
+            print("  %s%s  %s  %s  %s" % (item["task_id"], ticket, item.get("status"),
+                                          item.get("updated"), (item.get("title") or "")[:50]))
+    print("\n标记已读/已处理：awf-peer inbox --ack <task_id> | --ack-all；digest：awf-peer inbox --digest；"
+          "普通状态：awf overview / awf-peer status <id> --json")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="awf-peer",
@@ -4770,6 +4953,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--limit", type=int, default=20)
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
+
+    p_inbox = sub.add_parser("inbox", help="Manager 收件箱：只列可行动项（最终回执/失败/超时/需决策），支持 digest 与 ack（DEV-267）")
+    p_inbox.add_argument("--project", help="只列该项目的任务")
+    p_inbox.add_argument("--session", help="只列回传到该 <client>:<session_id> 的任务")
+    p_inbox.add_argument("--all", action="store_true", help="连同已读/已处理项一起列出")
+    p_inbox.add_argument("--ack", action="append", metavar="TASK_ID", help="标记已读/已处理（同状态不再进收件箱、不再重复自动回传）")
+    p_inbox.add_argument("--ack-all", action="store_true", help="把当前列出的待处理项全部标记已读/已处理")
+    p_inbox.add_argument("--digest", action="store_true", help="输出一条按项目/类别聚合、可直接发的摘要")
+    p_inbox.add_argument("--json", action="store_true")
+    p_inbox.set_defaults(func=cmd_inbox)
 
     p_watch = sub.add_parser("_watch", help=argparse.SUPPRESS)
     p_watch.add_argument("task_id")
