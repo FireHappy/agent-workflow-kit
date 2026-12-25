@@ -160,6 +160,7 @@
 | DEV-260 | P1 | Claude Code 作为 awf-peer 会话客户端与 [awf] 池适配（agent-manager DEV-010） | 2026-12-26 |
 | DEV-261 | P1 | awf-peer 长任务 timeout 后完成回传丢失（agent-manager DEV-011） | 2026-12-26 |
 | DEV-262 | P1 | 并行 worktree 下任务号原子分配 + 重号校验门禁 | 2026-12-26 |
+| DEV-263 | P1 | Worker 角色属性框架（Manager / Worker / Trigger Worker） | 2026-12-26 |
 | DEV-264 | P1 | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） | 2026-12-26 |
 | PURGE-20261108 | P1 | DSH 会话文件清理工具（外部移除，可恢复优先） | 2026-11-08 |
 | SESSION-20261108 | P1 | 给 awf-dispatch 增加「任务完成后物理删除会话」支持（含宿主能力排查 + --session 锁定） | 2026-11-08 |
