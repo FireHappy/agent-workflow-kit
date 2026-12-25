@@ -98,8 +98,15 @@ metrics: trigger_rate, adherence_rate, rework_rate, verification_rate, user_remi
    - 同一分支只能被一个 worktree 检出；开工前先看 `git worktree list`，别人占着的检出不要动、不要 `git switch`。
 3. **Worker 会话 cwd 保持目标项目主目录**：不要把 worktree 注册成新项目 / 新工作区（`awf register` / DSH 工作区 / 工会都按主目录匹配，`[awf]` 会话池还按 cwd 复用）。任务包写 worktree 绝对路径，进入后在 worktree 内操作（`cd <worktree> && ...` 或 `git -C <worktree> ...`）。在链接 worktree 内跑 `awf bootstrap` / `awf register` 一律不写工会（已登记则保持主检出登记，未登记也不新建）并提示；要新增 / 刷新工会回主目录跑 `awf register`。
 4. 实现、验证、独立复核都在 worktree 内进行；提交只到任务分支，本地 commit，不 push。
-5. 验证 + 独立复核 PASS 后按 0.3 **自动合入**并清理 worktree 与临时分支（无需再等老板 / Manager 确认）。破坏性操作（reset/rebase/tag 移动）前先留保险分支 `backup/<task>-<date>`。
+- 验证 + 独立复核 PASS 后按 0.3 用 `awf merge` **串行自动合入**并清理 worktree 与临时分支（无需再等老板 / Manager 确认）。破坏性操作（reset/rebase/tag 移动）前先留保险分支 `backup/<task>-<date>`。
 6. **任务号只能由 `awf task-id <type>` 原子分配**：一任务一 worktree 后，各分支的账本互相看不见，**禁止**看自己分支「最大号 +1」手数取号（并行 worktree 合并必撞号）；开工先 `awf task-id dev`（或 docs/debug）取号再建 worktree + 账本，`--peek` 只看号、`--claim <ID>` 登记已有号。`awf check` / `awf validate` 检 current/done/todo 重复任务 ID，合并前必须无重号。
+
+### 0.1b 评审冻结快照（进入 review 前强制）
+
+- 进入 `review` 前**必须 commit** 到任务分支（WIP commit 可），并 `awf review-baseline <ID>` 记录 `评审基线` = 冻结 SHA（`awf check` 校验：有基线、是 HEAD 祖先、工作区干净、基线后仅 `agent-workflow/` 账本改动）；随后 commit 这次账本改动。
+- reviewer **只读该 SHA**（`git show <sha>:<path>` / `git diff <sha>~1 <sha>`），不读工作区；复核结论写明所审基线。
+- 修复 commit 后重记新基线，复审只看 `git diff <旧基线>..<新基线> -- . ':!agent-workflow'` 的 old→new delta 并重跑验证。
+- 细则见 `agent-workflow-scaffold/references/workflow-contract.md`「评审冻结快照」。
 
 ### 0.2 验证设备加锁（单机串行，强制）
 
@@ -129,11 +136,15 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 1. 在 worktree 内提交到任务分支：`git -C <worktree> add -A && git -C <worktree> commit -m "<type>(<scope>): <说明>"`；
 2. **不 push、不打 tag**；回报用户：目标项目任务 ID、账本状态、worktree 路径与分支名、提交号、验证结果、未验证点；
 3. **验证 + 独立复核 PASS 后自动合入主分支并清理，无需再等老板 / Manager 确认**：
-   - 先确认主分支没有别的会话正在并行改 / 在途合入；有就先协调，避免同时移动主分支指针；
-   - 任务分支同步最新主分支：`git -C <worktree> rebase <主分支>`，有冲突在 worktree 内解决并复跑校验；
-   - 合入主分支：主检出 `git -C <repo> merge --ff-only <任务分支>`（按需 `--no-ff`）；
-   - 主分支（主检出）复跑校验：`awf status` → `check_workflow.sh` → 本地 commit；
-   - 清理：`git -C <repo> worktree remove <worktree>` + `git -C <repo> branch -d <任务分支>`；
+   - 用 `awf merge` 串行合入（内建 git common dir 的 `awf-merge.lock` lease 锁，禁止多会话并发改主分支指针）：
+
+     ```sh
+     awf merge <任务分支> --task <ID> --worktree <worktree> --json
+     ```
+
+   - 工具流程 = 加锁（`--wait` 排队）→ 任务分支 rebase 最新主分支 → 主检出 `merge --ff-only` → **主分支复跑 gate**（`--gate` 优先，其次任务 `验证` 字段，缺省 `check_workflow.sh` + `test/smoke.sh`）→ 成功清理 worktree 与任务分支；gate 失败自动 `reset --hard` 回合并前、保留 worktree/分支与 backup ref，修复后重试；
+   - 需要手动 / 排错：`awf merge-lock status --json`、`merge-lock acquire [--ttl 秒] [--wait 秒] [--task ID]`、`merge-lock renew`、`merge-lock release`；锁被占就等，不要手跑 `git merge/rebase/reset` 主分支；
+   - 等价手动流程（必须先持 `awf merge-lock acquire` 锁并释放）：rebase → `merge --ff-only` → 主分支复跑校验 → 清理 worktree 与分支；
    - 合入后回报最终 commit hash、主分支校验输出与未验证点。
 
 > 「主分支」按项目定：多数项目是 `main`，kit 仓库是 `dev`——不要硬编码 `main`。
@@ -184,6 +195,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - 结果落 `### Verification` 记录（时间 · PASS|FAIL · exit · 命令 · 摘要），并同步一条 `verify` 类型 Execution Log
 - **PASS 退出 0，FAIL 非零**；`--dry-run` 先看要跑什么，`--cmd` 可临时指定
 - 状态进 `review` 前必须有最近一条 PASS 记录，否则 `awf check` 失败
+- 进 `review` 前还要 commit + `awf review-baseline <ID>` 记录 `评审基线` SHA；`awf check` 会拦截 dirty 工作区 / 缺基线 / 基线后非账本改动（见 0.1b）
 
 要求：
 
@@ -204,6 +216,8 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - 不新建任务，除非审查意见已演变成独立需求
 - 复核者不应与实现者是同一执行者；单人开发时至少换一次会话（或隔时）复核
 - 独立复核也在同一任务 worktree 内重跑（不切回主检出），结论对应任务分支的 HEAD
+- **reviewer 只读 `评审基线` SHA**（`git show <sha>:<path>` / `git diff <sha>~1 <sha>`），不读工作区、不看实现者自述；复核结论写清所审基线 SHA
+- **修复后 old→new delta 复审**：修复 commit → `awf review-baseline <ID>` 记新基线 → `git diff <旧基线>..<新基线> -- . ':!agent-workflow'` 只审增量 + 重跑验证 → 结论写 `复审 delta`
 - 复核必须**独立重跑** `project.yaml` 的验证命令，不能只读实现者的自述
 - 回归范围：除原任务外，至少覆盖被改动模块的相关测试；无法覆盖时写明理由
 

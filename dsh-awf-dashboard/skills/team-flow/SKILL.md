@@ -44,7 +44,7 @@ metrics: trigger_rate, decomposition_success_rate, coordination_overhead, team_r
 1. **一个任务只用一棵工作树**：队长建好并把 worktree 路径写进任务块 `分支/工作区` 与成员任务；成员不各自另建 worktree，不在主检出切分支
 2. **成员会话 cwd 保持目标项目主目录**：不要把 worktree 注册成新项目 / 新工作区（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；成员在 worktree 内操作（`cd <worktree> && ...` / `git -C <worktree> ...`）
 3. **只本地 commit 到任务分支，不 push**；reviewer 在同一个 worktree 内独立重跑验证命令
-4. **验证 + 独立复核 PASS 后自动合入**（无需再等老板 / Manager 确认）：先确认没有别的会话同时改主分支指针 → 在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+4. **验证 + 独立复核 PASS 后自动合入**（无需再等老板 / Manager 确认）：用 `awf merge <分支> --task <ID> --worktree <path>` 串行合入（`awf-merge.lock` lease 锁 → rebase 最新主分支 → `merge --ff-only` → 主分支复跑 gate → 清理 worktree/分支；**禁止多会话并发改主分支指针**）
 5. **例外**：纯查询 / 只读、不改仓库的任务不建 worktree；跨仓库任务仍走 `agent-dispatch/SKILL.md`（用它的派发任务包模板）
 
 ## 1. 什么时候用
@@ -141,6 +141,13 @@ git diff --check
 ```
 
 加上针对性 grep（如模板 harness 专有词）。grep 能查出来的问题不许到 reviewer 手里。
+
+### 评审冻结快照（团队复核，强制）
+
+- 进入 review 前必须先 **commit**（WIP commit 可），`awf review-baseline <ID>` 记录 `评审基线` SHA；`awf check` 对 review 任务校验脏工作区 / 缺基线 / 基线后非账本改动。
+- reviewer 只读该 SHA（`git show <sha>:<path>`），不读未提交工作区；可在同一 worktree 内独立重跑验证，但结论对应 `评审基线`。
+- 修复后旧→新 delta 复审：`git diff <旧基线>..<新基线> -- . ':!agent-workflow'` + 重跑验证，写 `复审 delta`。
+- 合入串行：`awf merge` 内建 merge 锁；队长确认没有并发改主分支指针，不要多人同时 `git merge`。
 
 ### A 类的复核要增量
 

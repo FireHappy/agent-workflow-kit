@@ -8,6 +8,7 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
+| dev | DEV-264 | P1 | active | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板

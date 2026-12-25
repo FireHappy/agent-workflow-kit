@@ -117,6 +117,19 @@
 **门禁**：状态为 `review` 的任务必须已有最近一条 `PASS` 记录，否则 `awf check` 失败。
 这样复核建立在可重放的证据上，而不是"应该跑过了"的推测。
 
+### 评审冻结快照（DEV-264）
+
+进入 `review` 前必须 **commit**（WIP commit 可）并记录冻结基线：
+
+```sh
+awf review-baseline <ID>   # 要求工作区干净；写任务字段「评审基线」= 当前 HEAD SHA
+```
+
+`awf check` 对 `状态=review` 的任务校验：`评审基线` 存在且可解析、是 HEAD 祖先、工作区干净、基线之后只有 `agent-workflow/` 账本改动——否则 FAIL（不允许带脏工作区进 review）。
+
+- **reviewer 只读该 SHA**：`git show <sha>:<path>` / `git diff <sha>~1 <sha>`，不看未提交工作区与实现者自述；复核结论写清所审基线 SHA。
+- **修复后 old→new delta 复审**：修复 commit → `awf review-baseline <ID>` 记新基线 → `git diff <旧基线>..<新基线> -- . ':!agent-workflow'` 只审增量 + 重跑 `awf verify`，结论写 `复审 delta`。
+
 ### 审批收件箱（Needs review，DEV-239）
 
 `awf inbox` 汇总 `tasks/*/current/` 中所有等人拍板的 gate，只读、不改账本：
@@ -174,8 +187,9 @@
 1. 在目标项目基于最新主分支建独立 worktree + 任务分支：分支 `feat/<任务ID>-<slug>`（缺陷可 `fix/<任务ID>-<slug>`），路径 `<repo>.worktrees/<任务ID>` 或项目约定目录（仓库外，主树 `git status` 保持干净）；基线 kit 是 `dev`、多数项目 `main`，不要硬编码
 2. 实现、验证（check / smoke / test）与独立复核都在 worktree 内完成；只本地 commit 到任务分支，**不 push**
 3. **Worker 会话 cwd 保持目标项目主目录**，不把 worktree 注册成新项目 / 新工作区（工会、`[awf]` 会话池与 DSH 工作区分组按主目录匹配）；任务包写 worktree 路径，Worker 在 worktree 内操作
-4. **验证 + 独立复核 PASS 后自动合入，无需老板 / Manager 再次确认**：在任务分支同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+4. **验证 + 独立复核 PASS 后自动合入，无需老板 / Manager 再次确认**：用 `awf merge <分支> --task <ID> --worktree <path> --json` 串行合入 —— git common dir 的 `awf-merge.lock` lease 锁 → rebase 最新主分支 → `merge --ff-only` → 主分支复跑 gate（`--gate` / 任务 `验证` 字段 / `check_workflow.sh` + `test/smoke.sh`）→ 清理 worktree 与临时分支；gate 失败自动回滚到合并前并保留 worktree/分支。**禁止多会话并发改主分支指针**（`awf merge-lock status --json` 看锁；`acquire|renew|release` 手动持锁）
 5. 例外：纯查询 / 只读、不涉及仓库写入的任务不建 worktree
+6. 复核冻结：进 review 前 commit + `awf review-baseline <ID>`，reviewer 只读 `评审基线` SHA，修复后 old→new delta 复审（见上「评审冻结快照」）
 
 > 任务路由先判目标仓库：目标仓库 == 当前工作区时，小任务单会话、**可并行拆分才用团队**（三轨流程见 kit 的 `skills/team-flow/SKILL.md`）；目标仓库 ≠ 当前工作区时用 `agent-dispatch` 技能（`awf-peer` 派到目标项目已有 Worker 会话；无 Worker 时用一次性 CLI）执行，**团队不承载跨仓库任务**。本模板不绑定具体 harness。
 

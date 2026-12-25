@@ -57,6 +57,16 @@ metrics: trigger_rate, adherence_rate, finding_rate, escaped_defect_rate, user_r
 ~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>   # 复核者独立重跑，不要只看实现者自述
 ```
 
+**评审冻结快照（必查）**：任务块必须有 `| 评审基线 | <SHA> |`；`awf check` 会拦截缺基线、非 HEAD 祖先、工作区 dirty、基线后非账本改动。复核者只读该 SHA，不读工作区：
+
+```sh
+~/.agents/skills/agent-workflow-scaffold/bin/awf check | grep 评审基线
+git -C <worktree> diff --stat <基线>~1 <基线>   # 审查范围 = 冻结快照
+git -C <worktree> show <基线>:<path>          # 只看冻结内容
+```
+
+复核结论写清所审 `评审基线` SHA。修复后复审做 **old→new delta**：`git -C <worktree> diff <旧基线>..<新基线> -- . ':!agent-workflow'` + 重跑 `awf verify`，结论写 `复审 delta`（新基线用 `awf review-baseline <ID>` 重新记录）。
+
 对「已完成 / 已升级 / 已发布 / 已合并」类声明，复核者还要按 `dev` 技能 6.0「落地证据门」独立核对磁盘（文件版本/mtime、`git log`、产物存在性），不接受只有命令返回或实现者自述。
 
 判定：**通过 → 归档（done）**；**需修改 → 状态改回 `active` 并写明 findings**。
@@ -68,6 +78,7 @@ metrics: trigger_rate, adherence_rate, finding_rate, escaped_defect_rate, user_r
 先明确：
 
 - 来源任务 ID
+- **评审基线 SHA**（任务块 `评审基线` 字段；用 `git diff --stat <基线>~1 <基线>` 取冻结改动集合，不用未提交工作区）
 - 改动文件集合（`git diff --stat` / `git status`）
 - 预期行为或修复目标
 - 未完成的验证项
@@ -108,7 +119,7 @@ metrics: trigger_rate, adherence_rate, finding_rate, escaped_defect_rate, user_r
 
 - 默认不新建 `dev` 任务，审查意见回写原任务的 `current.md`
 - 原任务状态从 `review` 改回 `active` 或 `blocked`，更新 `下一步` 与 `最近更新`，并按「收工三步」补一条 `awf log --type review` 后回读末行（改正文必配 log）；**状态转换即回执派发方**：修复开始 / 修复完成待复审 / 复审通过或再次不通过，每步主动回执（当前状态 / 结果 / 下一步 / 预计），不因「还在修复」而沉默（状态转换即回执派发方）
-- 修复完成后**必须重新运行验证命令**，通过后才能重新进入 review
+- 修复完成后**必须重新运行验证命令**，通过后才能重新进入 review；随后 commit → `awf review-baseline <ID>` 记录新基线 → 复审只看 old→new delta（`git diff <旧基线>..<新基线> -- . ':!agent-workflow'`）并在结论写 `复审 delta`
 - 只有审查意见已超出原任务范围、形成独立需求时，才拆分到 `tasks/<type>/todo/`
 
 review 本身不替代来源任务的归档与提交动作。
@@ -118,6 +129,7 @@ review 本身不替代来源任务的归档与提交动作。
 - [ ] 按状态机推进，每步更新任务块「状态 / 最近更新 / 下一步」
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
+- [ ] 只读 `评审基线` SHA 复核；复审看 old→new delta 并重跑验证；结论写明基线 SHA
 - [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 本地 commit（禁 push）
 
 ## 禁止事项

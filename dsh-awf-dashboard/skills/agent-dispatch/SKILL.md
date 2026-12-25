@@ -198,7 +198,33 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 
 > 纯查询 / 只读任务不建 worktree：模板去掉 worktree / 分支与边界行，回报仍要结论与证据。
 
-## 六、核验与回报
+## 六、派发消息治理（supersede / cancel / TTL / 补充）
+
+同一任务不要靠「再发一条」堆在途派发——旧消息会重复执行 / 超时刷屏。awf-peer 的治理命令：
+
+```sh
+# 同票据在途去重：同 --ticket 已有在途任务时拒绝重派，提示用 --append / --supersede
+"$DISPATCH/awf-peer" send --pool "<任务包>" --project <目标目录> --ticket DEV-014 --ttl 30m
+
+# 同任务补充（合并进原任务消息并重发，旧消息标 superseded，不再被等待误当新任务）
+"$DISPATCH/awf-peer" send --ticket DEV-014 --append "补充：只改 xxx，不动 yyy"
+"$DISPATCH/awf-peer" send --ticket DEV-014 --append --worker <名称> "补充内容"   # 目标缺省回退原任务 client/session
+
+# 替代旧任务（旧任务标 superseded，新任务取代；--supersede 传旧 task_id）
+"$DISPATCH/awf-peer" send --worker <名称> --supersede p-20261226-xxxxxx "按新版需求重做"
+
+# 取消 / 过期：旧消息送达时标注「已取消」「已过期」「被取代」，不误导执行
+"$DISPATCH/awf-peer" cancel p-20261226-xxxxxx --reason "需求变更"
+"$DISPATCH/awf-peer" send ... --ttl 30m       # 到期自动标 expired（30s / 10m / 2h / 1d）
+"$DISPATCH/awf-peer" wait <task_id>            # 过期/取消/被取代立即返回并带治理标注
+```
+
+- TTL 语法：`30s` / `10m` / `2h` / `1d`（可组合如 `1h30m`）；不传则不过期。任务 JSON 记 `ticket` / `ttl_seconds` / `expires_at`；状态 `cancelled` / `superseded` / `expired`。
+- 任务 JSON 有 `governance_detail`（被谁取代 / 原因 / 过期时间），`status <task_id>` 与 `wait --json` 会给出；旧任务被取代时工具自动标注，不再当新任务执行。
+- 源消息文本不会被删改（保留可追溯）；`--append` 合并后 `message` = 旧正文 + 「补充 · 合并自 ...」段，`supersedes` 记旧消息 task_id。
+- 约定：同一票据只保留一个在途任务；新信息优先 `--append`，需求推翻旧任务才 `--supersede`，不做就 `cancel`。
+
+## 七、核验与回报
 
 派发完成后不要只转述 agent 自述，自己核验证据：`git status` / `git diff`、测试/构建输出、产出文件。
 
@@ -208,6 +234,27 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 - **产出**：改了什么 / 结论 / 文件或 commit
 - **证据**：实际跑过的测试或检查结果
 - **未决点**：阻塞、风险或需要用户决定的事项
+
+## 八、结构化回执（固定字段）
+
+派发 / 复核 / 收尾的回报用固定字段，放在结果文本的 ```json 代码块里：
+
+```json
+{
+  "receipt_version": 1,
+  "target_task_id": "DEV-xxx",
+  "branch": "feat/DEV-xxx-slug",
+  "worktree": "/abs/path/<repo>.worktrees/DEV-xxx",
+  "commit": "<最终本地 commit SHA>",
+  "verification": [{"command": "bash test/smoke.sh", "exit_code": 0, "output": "通过 280 项，失败 0 项"}],
+  "unverified": ["无"],
+  "capability_boundary": ["无"]
+}
+```
+
+- 字段：**目标项目任务 ID** / **分支 + worktree** / **commit** / **验证命令与输出** / **未验证点** / **能力边界**（`awf-peer receipt --template` 打印模板）。
+- 解析与锚点：`awf-peer receipt <task_id>` 从任务 `result` 文本抽取最后一个合法回执 JSON，写入任务 JSON 的 `receipt`；`--anchor <Manager 锚点任务文件>` 自动写/更新 `<!-- awf:receipt:start task=… -->` … `<!-- awf:receipt:end -->` 区块（无区块则追加，幂等）；`--json` 输出标准化回执 + `missing`。Manager 侧锚点（如 agent-manager 的 DEV-xxx 任务文件）据此自动更新，不以自由文本自述为准。
+- 派发任务包必须要求 Worker 回执带全这六项；缺字段时 `awf-peer receipt --json` 的 `missing` 会列出。
 
 ## 禁止事项
 

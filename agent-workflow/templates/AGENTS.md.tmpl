@@ -49,6 +49,9 @@
   —— 落 `### Verification` 记录；**状态=review 必须有 PASS 记录，否则 check 失败**
 - 审批收件箱（DEV-239）：`~/.agents/skills/agent-workflow-scaffold/bin/awf inbox [--json]`
   —— 汇总 review/verify/handoff/blocked，等人类拍板的 gate 一处可见
+- 评审冻结快照（DEV-264）：`awf review-baseline <ID>` 记录 `评审基线` SHA（进 review 前必须 commit）；`awf check` 拦截 review 任务 dirty / 缺基线 / 基线后非账本改动；reviewer 只读该 SHA，修复后 old→new delta 复审
+- 合入串行化（DEV-264）：`awf merge <分支> --task <ID> --worktree <path>` —— merge 锁（git common dir lease）→ rebase → `merge --ff-only` → 主分支复跑 gate → 清理 worktree/分支（失败回滚）
+- 一屏总览（DEV-264）：`awf overview [--json]` —— current/review/blocked 任务、各客户端会话 + ctx%、池用量、worktree/未合并分支、超时/待回执、待拍板
 
 ## 并行
 
@@ -63,7 +66,8 @@
 - 任务号用 `awf task-id <type>` 跨 worktree 原子分配（共享锁 + 扫描全部 worktree / 分支 / 主账本；禁止手数分支账本最大号 +1）；合并前 `awf check` 必须无重号
 - 实现、验证（check / smoke / test）和独立复核都在 worktree 内完成；只本地 commit 到任务分支，不 push
 - Worker 会话 cwd 保持目标项目主目录，不把 worktree 注册成新项目 / 新工作区；任务包写 worktree 路径，在 worktree 内操作
-- 验证 + 独立复核 PASS 后自动合入（无需老板 / Manager 再次确认）：同步最新主分支（rebase / 冲突处理）→ 合入主分支 → 主分支复跑校验 → 清理 worktree 与临时分支
+- 验证 + 独立复核 PASS 后自动合入（无需老板 / Manager 再次确认）：用 `awf merge` 串行合入（merge 锁 → rebase 最新主分支 → `merge --ff-only` → 主分支复跑 gate → 清理 worktree 与临时分支）；禁止多会话并发改主分支指针
+- 复核冻结：进入 review 前必须 commit 并 `awf review-baseline <ID>`；reviewer 只读 `评审基线` SHA，修复后看 old→new delta
 - 细则见 `agent-workflow-scaffold/references/workflow-contract.md` 的「工作树隔离」与各流程技能
 
 ## 跨项目
@@ -71,6 +75,7 @@
 - 工会（全局项目索引，工作流注册表的正式名称）：`~/.agents/projects.tsv`（数据）+ `~/.agents/AGENTS.md`（视图，别名 → 路径）；`awf register` 维护，`~/.agents/skills/agent-workflow-scaffold/bin/awf projects` / `awf find` 查阅
 - 按名字定位：`~/.agents/skills/agent-workflow-scaffold/bin/awf find <别名|ID>`
 - 若工会里还没有本仓库（clone/移动后），运行 `~/.agents/skills/agent-workflow-scaffold/bin/awf register`；`bootstrap` 会自动刷新已登记项目的路径
+- 登记后自动把工会项目同步到本机 Agent 项目目录/工作区（DSH / OpenCode / Codex / Claude Code）；手动重跑 `awf sync-projects`，`AWF_PROJECT_SYNC=0` 关闭自动同步
 - 派发前先确认目标项目有工作流且已登记为当前 harness 的工作区；满足后优先在目标工作区的会话中执行，不要默认无人值守（后台）执行
 - 派发工具：`~/.agents/skills/agent-dispatch/scripts/awf-peer`（已有会话 `list` / `send --worker` / `wait` / `read` / `status`，按客户端优先级选 Worker）；一次性 CLI 派发用同目录 `claude-run` / `codex-run`
 - 不要在调度方会话里直接改目标仓库；写入由目标 agent 在目标工作区完成
