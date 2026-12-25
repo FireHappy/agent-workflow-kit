@@ -7,3 +7,4 @@
 2026-12-25 21:39 | skill=dev | event=trigger | task_id=DEV-252 | note=DEV-252 派发跨客户端体验三项（客户端自启 / 工会三端同步 / 结果回传）
 2026-12-25 22:52 | skill=dev | event=complete | task_id=DEV-252 | note=DEV-005 派发跨客户端：自启/四端同步/回传/--title/DSH 工作区校验；独立复核 PASS，check+smoke 206/0+awf-peer 16/16
 2026-12-25 23:48 | skill=dev | event=complete | task_id=DEV-254 | note=上下文健康/过长归档重建/池上限 5（awf-peer 24 用例）；首审需修改 F1/F2 → 修后复审 PASS；本地 commit 不 push
+2026-12-25 23:59 | skill=dev | event=complete | task_id=DEV-255 | note=DEV-255 跨客户端规则统一收口：能力矩阵 + 跨方向回传/拒绝测试，整合 253/254，34 测试、smoke 206、check 通过，复核 PASS
