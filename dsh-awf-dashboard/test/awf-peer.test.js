@@ -1074,7 +1074,7 @@ test('awf-peer: 超时与失败也会精确回传发起 OpenCode 会话', async 
     let callbacks = opencodeCallbacks(fixture)
     assert.equal(callbacks.length, 1)
     assert.equal(callbacks[0].path, '/api/session/ses_caller/prompt')
-    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[0].data.text, /等待超时/)
 
     const failed = await runPeer(
       ['send', 'opencode:ses_test', 'failed task', '--project', fixture.project, '--wait', '--timeout', '10', '--json'],
@@ -1115,7 +1115,7 @@ test('awf-peer: 超时后 late-completion watcher 继续监视并补发最终完
     }
     assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
     assert.equal(callbacks[0].path, '/api/session/ses_caller/prompt')
-    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[0].data.text, /等待超时/)
     assert.equal(callbacks[1].path, '/api/session/ses_caller/prompt')
     assert.match(callbacks[1].data.text, /完成/)
     assert.match(callbacks[1].data.text, /opencode reply: late async task/)
@@ -1125,7 +1125,7 @@ test('awf-peer: 超时后 late-completion watcher 继续监视并补发最终完
     assert.equal(viewed.code, 0, viewed.stderr)
     const view = JSON.parse(viewed.stdout)
     assert.equal(view.status, 'done')
-    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'done'])
+    assert.deepEqual(view.reply.sent_statuses, ['wait_timeout', 'done'])
     assert.equal(view.late_completion.status, 'done')
   } finally {
     fixture.dshServer.close()
@@ -1148,7 +1148,7 @@ test('awf-peer: 超时后 status/wait 更新 task.result 并补发完成回传',
     )
     assert.equal(timedOut.code, 2, timedOut.stderr)
     const task = JSON.parse(timedOut.stdout)
-    assert.equal(task.status, 'timeout')
+    assert.equal(task.status, 'running')
     assert.equal(opencodeCallbacks(fixture).length, 1)
 
     let view = task
@@ -1162,10 +1162,10 @@ test('awf-peer: 超时后 status/wait 更新 task.result 并补发完成回传',
     assert.equal(view.status, 'done')
     assert.match(view.result, /opencode reply: late status task/)
     assert.equal(view.late_completion.status, 'done')
-    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'done'])
+    assert.deepEqual(view.reply.sent_statuses, ['wait_timeout', 'done'])
     const callbacks = opencodeCallbacks(fixture)
     assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
-    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[0].data.text, /等待超时/)
     assert.match(callbacks[1].data.text, /完成/)
 
     const waited = await runPeer(['wait', task.task_id, '--timeout', '5', '--json'], fixture.env, fixture.project)
@@ -1193,7 +1193,7 @@ test('awf-peer: 超时后真正失败回传 error 而不是完成', async () => 
     )
     assert.equal(timedOut.code, 2, timedOut.stderr)
     const task = JSON.parse(timedOut.stdout)
-    assert.equal(task.status, 'timeout')
+    assert.equal(task.status, 'running')
 
     const waited = await runPeer(['wait', task.task_id, '--timeout', '5', '--json'], fixture.env, fixture.project)
     assert.equal(waited.code, 1, waited.stderr)
@@ -1201,11 +1201,11 @@ test('awf-peer: 超时后真正失败回传 error 而不是完成', async () => 
     assert.equal(view.status, 'error')
     assert.match(view.error, /OpenCode 执行失败/)
     assert.equal(view.result, null)
-    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'error'])
+    assert.deepEqual(view.reply.sent_statuses, ['wait_timeout', 'error'])
     assert.equal(view.late_completion.status, 'error')
     const callbacks = opencodeCallbacks(fixture)
     assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
-    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[0].data.text, /等待超时/)
     assert.match(callbacks[1].data.text, /失败/)
     assert.ok(!/【awf-peer 自动回传】[^\n]*完成/.test(callbacks[1].data.text), '真正失败不得回传为完成')
   } finally {
@@ -1236,7 +1236,7 @@ test('awf-peer: 同步 --wait 超时后也起 late-completion watcher 补发最�
       await sleep(100)
     }
     assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
-    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[0].data.text, /等待超时/)
     assert.match(callbacks[1].data.text, /完成/)
     const viewed = await runPeer(['status', task.task_id, '--json'], fixture.env, fixture.project)
     assert.equal(JSON.parse(viewed.stdout).status, 'done')
@@ -2798,7 +2798,7 @@ test('awf-peer: DSH 超时后 status 主动探测发现完成并补发（lsof �
     )
     assert.equal(timedOut.code, 2, timedOut.stderr)
     const task = JSON.parse(timedOut.stdout)
-    assert.equal(task.status, 'timeout')
+    assert.equal(task.status, 'running')
     assert.equal(opencodeCallbacks(fixture).length, 1)
 
     // 下一次 session/list 才产出最终 assistant 回复，status 应主动探测并补发。
@@ -2809,14 +2809,36 @@ test('awf-peer: DSH 超时后 status 主动探测发现完成并补发（lsof �
     assert.equal(view.status, 'done')
     assert.match(view.result, /dsh reply: dsh late status task/)
     assert.equal(view.late_completion.status, 'done')
-    assert.deepEqual(view.reply.sent_statuses, ['timeout', 'done'])
+    assert.deepEqual(view.reply.sent_statuses, ['wait_timeout', 'done'])
     const callbacks = opencodeCallbacks(fixture)
     assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
-    assert.match(callbacks[0].data.text, /超时/)
+    assert.match(callbacks[0].data.text, /等待超时/)
     assert.match(callbacks[1].data.text, /完成/)
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 旧 timeout JSON 在 status 查询时迁移为 running 并保留等待记录', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'awf-peer-legacy-timeout-'))
+  const env = { ...process.env, AWF_PEER_HOME: home }
+  try {
+    mkdirSync(join(home, 'tasks'), { recursive: true })
+    writeFileSync(join(home, 'tasks', 'p-legacy.json'), JSON.stringify({
+      task_id: 'p-legacy', client: 'unknown', session_id: 'ses_missing',
+      project: process.cwd(), message: 'legacy', status: 'timeout',
+      created_at: Date.now() - 1000, updated_at: Date.now() - 500,
+      result: null, error: null,
+    }))
+    const viewed = await runPeer(['status', 'p-legacy', '--json'], env, process.cwd())
+    assert.equal(viewed.code, 0, viewed.stderr)
+    const body = JSON.parse(viewed.stdout)
+    assert.equal(body.status, 'running')
+    assert.equal(body.result, null)
+    assert.equal(body.wait_timeout.seconds, 0)
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
 })
 

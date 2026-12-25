@@ -98,6 +98,24 @@ def late_watch_timeout() -> int:
         return 3600
 
 
+def wait_timeout_default() -> int:
+    """默认单次等待窗口；超时只停止等待，不把任务标成失败。"""
+    try:
+        return max(0, int(os.environ.get("AWF_PEER_WAIT_TIMEOUT", "1800") or "1800"))
+    except (TypeError, ValueError):
+        return 1800
+
+
+def mark_wait_timeout(task: dict, seconds: int, detail: str = "") -> str:
+    """记录调用方等待超时，保留 running 作为真实执行状态。"""
+    task["status"] = "running"
+    task["wait_timeout"] = {
+        "at": now_ms(), "seconds": max(0, int(seconds)),
+        "detail": detail or f"等待超时（{seconds}s）",
+    }
+    return "wait_timeout"
+
+
 def state_home() -> Path:
     home = DEFAULT_STATE_DIR
     (home / "tasks").mkdir(parents=True, exist_ok=True)
@@ -162,7 +180,7 @@ def load_task(task_id: str) -> dict:
 # DEV-264：派发消息治理（supersede / cancel / TTL 过期 / 同票据补充合并）
 # ---------------------------------------------------------------------------
 
-TERMINAL_STATUSES = ("done", "error", "timeout", "cancelled", "superseded", "expired")
+TERMINAL_STATUSES = ("done", "error", "cancelled", "superseded", "expired")
 GOVERNED_STATUSES = ("cancelled", "superseded", "expired")
 
 
@@ -2478,8 +2496,8 @@ def dsh_wait(task: dict, deadline: float, poll_seconds: float = 1.0, single_poll
         if single_poll:
             break
         time.sleep(max(0.0, poll_seconds))
-    task["status"] = "timeout"
-    return "timeout", f"等待超时（{int(time.time() - wait_start)}s）：任务已送达，可在 DSH GUI 查看或稍后重试 status"
+    detail = f"等待超时（{int(time.time() - wait_start)}s）：任务仍在监视中，未必失败；可稍后重试 status"
+    return mark_wait_timeout(task, int(time.time() - wait_start), detail), detail
 
 
 # ---------------------------------------------------------------------------
@@ -3549,6 +3567,13 @@ def refresh_task(task: dict) -> dict:
     previous = task.get("status")
     if previous in ("done", "error", "cancelled", "superseded", "expired"):
         return task
+    # DEV-261 之前写入的 timeout 是等待超时，不是任务终态。查询时迁移，
+    # 让旧 JSON 也能继续探测真实执行结果。
+    if previous == "timeout":
+        task["status"] = "running"
+        task.setdefault("wait_timeout", {"at": now_ms(), "seconds": 0,
+                                          "detail": "历史等待超时，任务状态待探测"})
+        previous = "running"
     if apply_governance(task):
         save_task(task)
         return task
@@ -3559,17 +3584,14 @@ def refresh_task(task: dict) -> dict:
         codex_finalize(task)
     elif client == "claude":
         claude_finalize(task)
-    elif client == "dsh" and previous == "timeout":
+    elif client == "dsh":
         # timeout 不是终态：连上 DSH 后只查一次，发现稍后到达的完成/失败。
         probe_status, probe_detail = dsh_wait(task, time.time(), poll_seconds=0, single_poll=True)
         if probe_status in ("error", "overflow"):
             task["status"] = "error"
             task["error"] = probe_detail
-    if previous == "timeout":
-        if task.get("status") == "running":
-            # 仍在运行：保留 timeout 状态，等待 next wait / late watcher 再探测。
-            task["status"] = "timeout"
-        elif task.get("status") in ("done", "error"):
+    if task.get("status") in ("done", "error") and task.get("wait_timeout"):
+        if previous == "running":
             task["late_completion"] = {
                 "detected_at": now_ms(),
                 "status": task.get("status"),
@@ -3622,10 +3644,11 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
             if status == "done":
                 save_task(task)
                 return "done", task.get("result") or detail
-            if status == "timeout":
-                task["status"] = "timeout"
+            if status == "wait_timeout":
                 save_task(task)
-                return "timeout", detail
+                deliver_reply(task, "wait_timeout", detail)
+                save_task(task)
+                return "wait_timeout", detail
             if status == "overflow" and isinstance(task.get("pool"), dict) and not task.get("overflow_retry"):
                 try:
                     retry_pool_overflow(task)
@@ -3664,14 +3687,15 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
                 continue
             return "error", task.get("error") or "执行失败"
         if time.time() >= deadline:
-            task["status"] = "timeout" if task.get("status") == "running" else task.get("status") or "timeout"
+            status = mark_wait_timeout(task, timeout,
+                f"等待超时（{timeout}s）：任务仍在监视中，未必失败；可稍后用 `awf-peer wait {task['task_id']}` 取结果")
             save_task(task)
-            return "timeout", f"等待超时（{timeout}s）：任务已派发，可稍后用 `awf-peer wait {task['task_id']}` 取结果"
+            return status, task["wait_timeout"]["detail"]
         time.sleep(0.5)
 
 
 def build_reply_text(task: dict, status: str, detail: str) -> str:
-    label = {"done": "完成", "error": "失败", "timeout": "超时",
+    label = {"done": "完成", "error": "失败", "timeout": "超时", "wait_timeout": "等待超时",
              "cancelled": "已取消", "superseded": "已被取代", "expired": "已过期"}.get(status, status)
     target = f"{task.get('client')}:{task.get('session_id')}"
     lines = [f"【awf-peer 自动回传】任务 {task.get('task_id')} {label}（{target}）"]
@@ -3683,10 +3707,10 @@ def build_reply_text(task: dict, status: str, detail: str) -> str:
     elif status in GOVERNED_STATUSES:
         lines.extend(["", "状态：" + short_text(str(task.get("governance_detail") or detail or status), 500)])
     else:
-        lines.extend(["", "超时：" + short_text(str(detail or ""), 2000)])
+        lines.extend(["", "等待超时（不是失败）：" + short_text(str(detail or ""), 2000)])
         lines.extend([
             "",
-            "超时不是最终结果：任务可能仍在执行。awf-peer 会继续轻量监视"
+            "这是调用方停止等待，不是任务失败或终态：任务仍在执行/监视中。awf-peer 会继续轻量监视"
             "（默认 3600s，AWF_PEER_LATE_WATCH_TIMEOUT 可调，0 关闭），"
             "之后完成/失败会再回传；也可用 `awf-peer wait <task_id>` 或 "
             "`awf-peer status <task_id>` 查看最终结果。",
@@ -3738,7 +3762,7 @@ def deliver_reply(task: dict, status: str, detail: str) -> None:
     reply = task.get("reply")
     if not isinstance(reply, dict) or not reply.get("client") or not reply.get("session_id"):
         return
-    if status not in ("done", "error", "timeout") + GOVERNED_STATUSES:
+    if status not in ("done", "error", "timeout", "wait_timeout") + GOVERNED_STATUSES:
         return
     sent = reply.get("sent_statuses")
     if not isinstance(sent, list):
@@ -3905,7 +3929,7 @@ def cmd_watch(args) -> int:
     try:
         task = load_task(args.task_id)
         status, _detail = wait_task(task, args.timeout)
-        if status == "timeout" and args.late_timeout > 0:
+        if status == "wait_timeout" and args.late_timeout > 0:
             # timeout 只是第一阶段的等待上限：不丢任务，继续轻量监视晚到完成。
             wait_task(load_task(args.task_id), args.late_timeout)
     except PeerError as error:
@@ -4512,10 +4536,10 @@ def cmd_send(args) -> int:
                 print(task["result"])
             elif status != "done":
                 print(detail)
-        if status == "timeout" and task.get("reply") and late_watch_timeout() > 0:
+        if status == "wait_timeout" and task.get("reply") and late_watch_timeout() > 0:
             # 同步 --wait 超时后，同样保留一个轻量的 late-completion watcher。
             spawn_reply_watcher(task["task_id"], initial_timeout=0)
-        return 0 if status == "done" else (2 if status == "timeout" else 1)
+        return 0 if status == "done" else (2 if status == "wait_timeout" else 1)
     if args.json:
         print(json.dumps(task_view(task), ensure_ascii=False, indent=2))
     else:
@@ -4546,7 +4570,7 @@ def cmd_wait(args) -> int:
             print(task["result"])
         elif status != "done":
             print(detail)
-    return 0 if status == "done" else (2 if status == "timeout" else 1)
+    return 0 if status == "done" else (2 if status == "wait_timeout" else 1)
 
 
 def cmd_status(args) -> int:
@@ -4576,8 +4600,8 @@ def cmd_status(args) -> int:
             if view.get("result"):
                 print()
                 print(short_text(view["result"], 1000))
-        return 0 if view.get("status") in ("done", "running", "starting", "timeout") else 1
-    tasks = all_tasks()[: args.limit]
+        return 0 if view.get("status") in ("done", "running", "starting") else 1
+    tasks = [refresh_task(task) for task in all_tasks()[: args.limit]]
     if args.json:
         print(json.dumps([task_view(task) for task in tasks], ensure_ascii=False, indent=2))
         return 0
@@ -4629,7 +4653,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("message", nargs="*", help="任务内容；传 - 从 stdin 读取")
     p_send.add_argument("--project", help="项目目录（默认当前目录/git 根）")
     p_send.add_argument("--wait", action="store_true", help="等待任务完成并输出结果")
-    p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
+    p_send.add_argument("--timeout", type=int, default=wait_timeout_default(), help="--wait 等待秒数（默认 AWF_PEER_WAIT_TIMEOUT 或 1800）")
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
     p_send.add_argument("--report", action="store_true",
@@ -4669,7 +4693,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_wait = sub.add_parser("wait", help="等待已派发任务完成并取结果")
     p_wait.add_argument("task_id")
-    p_wait.add_argument("--timeout", type=int, default=600)
+    p_wait.add_argument("--timeout", type=int, default=wait_timeout_default())
     p_wait.add_argument("--json", action="store_true")
     p_wait.set_defaults(func=cmd_wait)
 
@@ -4688,7 +4712,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_watch = sub.add_parser("_watch", help=argparse.SUPPRESS)
     p_watch.add_argument("task_id")
-    p_watch.add_argument("--timeout", type=int, default=3600)
+    p_watch.add_argument("--timeout", type=int, default=wait_timeout_default())
     p_watch.add_argument("--late-timeout", type=int, default=late_watch_timeout())
     p_watch.set_defaults(func=cmd_watch)
     return parser

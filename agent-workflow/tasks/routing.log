@@ -24,5 +24,4 @@
 2026-12-26 05:07 | mode=full | task_id=DEV-261 | skill=dev | reason=DEV-011 awf-peer 长任务 timeout 后完成回传丢失：改 awf-peer 超时/晚到完成监视、task JSON/status/wait 回传、SKILL/文档与回归测试，需独立复核 | outcome=进入 current
 2026-12-26 05:14 | mode=full | task_id=DEV-262 | skill=dev | reason=跨 worktree 原子任务号分配器（新 awf 子命令 + 锁 + 多 worktree 扫描）+ check/validate 重号门禁 + 技能模板契约更新 + smoke 测试 —— 架构级 CLI 变更 | outcome=建 worktree 实现 + 测试 + 独立复核后合入 dev
 2026-12-26 05:28 | mode=full | task_id=DEV-264 | skill=dev | reason=修改 awf / awf-peer / 多个技能与契约，需要 smoke + node 测试 + 独立复核 | outcome=进入 current，五项分阶段实现
-2026-12-26 05:30 | mode=full | task_id=DEV-263 | skill=dev | reason=DEV-013 角色属性框架：改 awf 元数据/展示/校验、awf-peer 角色门禁、共享协议与模板，需多文件改动与完整测试 + 独立复核 | outcome=进入 current
-2026-12-26 06:27 | mode=full | task_id=DEV-265 | skill=dev | reason=修改 4 个技能 + workflow-contract + 模板/文档的复核者规则，需全量验证 | outcome=进入 current
+2026-12-26 06:36 | mode=full | task_id=DEV-266 | skill=dev | reason=awf-peer wait timeout 与任务终态混淆，需修复状态语义、兼容旧 JSON、测试和文档 | outcome=在独立 worktree 实现并验证后合入 dev
