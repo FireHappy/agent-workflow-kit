@@ -4,4 +4,3 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
-| DEV-258 | P1 | review | lead | 跨客户端 [awf] 会话池 / 上限 5 / 上下文健康（OpenCode · Codex · Claude Code） |
