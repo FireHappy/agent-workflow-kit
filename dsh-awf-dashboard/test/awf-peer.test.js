@@ -2016,3 +2016,120 @@ test('awf-peer: OpenCode 池跨页（cursor 为 {previous,next} 对象，>200 �
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
 })
+
+test('awf-peer: 池上限 5 是 per (client, project)：DSH 满 5 不挡 OpenCode，OpenCode 满 5 不挡 DSH，archived 不计入', async () => {
+  const fixture = await makeFixture()
+  try {
+    const pdir = realpathSync(fixture.project)
+    const dshIds = Array.from({ length: 5 }, (_, i) => 'session-dsh-full-' + i)
+    seedAwfPool(fixture, dshIds.map((sid, i) => ({
+      sessionId: sid, title: `[awf] [im] [DSH 满池 ${i}]`, updatedAt: 9000 - i, running: true,
+    })).concat([{ sessionId: 'session-dsh-full-arch', title: '[awf] [im] [DSH 已归档]', updatedAt: 100 }]))
+    markDshArchived(fixture, ['session-dsh-full-arch'])
+    const st = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    st.sessions = [
+      { id: 'ses_oc_indep_idle', title: '[awf] [im] [OC 自己的池]', directory: pdir, time: { created: 100, updated: 5000 } },
+      { id: 'ses_oc_indep_archived', title: '[awf] [im] [OC 已归档]', directory: pdir, time: { created: 100, updated: 6000, archived: 6500 } },
+    ]
+    st.active = {}
+    st.context_usage = {}
+    writeFileSync(fixture.ocState, JSON.stringify(st))
+
+    const env = { ...fixture.env, DSH_SESSION_ID: 'session-awf-self-x', OPENCODE_SESSION_ID: 'ses_oc_self_x' }
+
+    // DSH: 同项目 5 个未归档 [awf] 全 running → pool_total=5，满 5 等待不新建
+    const dshSnap = await runPeer(['pool', '--project', fixture.project, '--client', 'dsh', '--json'], env, fixture.project)
+    assert.equal(dshSnap.code, 0, dshSnap.stderr)
+    const dep = JSON.parse(dshSnap.stdout)
+    assert.equal(dep.pool_total, 5) // 5 个未归档；另 1 个 archived 不计入（不是 6）
+    assert.equal(dep.limit, 5)
+    assert.equal(dep.running.length, 5)
+    assert.equal(dep.archived.length, 1)
+
+    const dshFull = await runPeer(
+      ['send', '--pool', 'DSH 满池任务', '--project', fixture.project, '--client', 'dsh',
+        '--sender', 'tester', '--no-reply', '--json', '--pool-wait', '0'],
+      env, fixture.project,
+    )
+    assert.equal(dshFull.code, 1)
+    const dshBody = JSON.parse(dshFull.stdout)
+    assert.equal(dshBody.reason, 'no-idle')
+    assert.equal(dshBody.pool.pool_total, 5)
+
+    // OpenCode 的池只算它自己：1 idle + 1 archived（archived 不计入）；DSH 的 5 个不算进来
+    const ocSnap = await runPeer(['pool', '--project', fixture.project, '--client', 'opencode', '--json'], env, fixture.project)
+    assert.equal(ocSnap.code, 0, ocSnap.stderr)
+    const ocs = JSON.parse(ocSnap.stdout)
+    assert.equal(ocs.pool_total, 1)
+    assert.equal(ocs.limit, 5)
+    assert.equal(ocs.archived.length, 1)
+    assert.deepEqual(ocs.idle.map((s) => s.session_id), ['ses_oc_indep_idle'])
+
+    // DSH 已满 5 不挡 OpenCode：仍复用它的 idle（不新建）
+    const sentOc = await runPeer(
+      ['send', '--pool', 'OC 独立池任务', '--project', fixture.project, '--client', 'opencode',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sentOc.code, 0, sentOc.stderr)
+    const ocTask = JSON.parse(sentOc.stdout)
+    assert.equal(ocTask.session_id, 'ses_oc_indep_idle')
+    assert.notEqual(ocTask.pool.created, true)
+
+    // DSH 仍满 5：OpenCode 池空（只剩 archived，不计入）→ 仍可自动新建，不因 DSH 满 5 被挡
+    const st1 = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    st1.sessions = [{ id: 'ses_oc_indep_archived', title: '[awf] [im] [OC 已归档]', directory: pdir, time: { created: 100, updated: 6000, archived: 6500 } }]
+    st1.active = {}
+    writeFileSync(fixture.ocState, JSON.stringify(st1))
+    const ocCreated = await runPeer(
+      ['send', '--pool', 'OC 新建任务', '--project', fixture.project, '--client', 'opencode',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(ocCreated.code, 0, ocCreated.stderr)
+    const ocTask2 = JSON.parse(ocCreated.stdout)
+    assert.equal(ocTask2.pool.created, true)
+    assert.match(ocTask2.session_id, /^ses_sync_/)
+    assert.equal(ocTask2.pool.pool_total, 1) // 新建后 OpenCode 池只有 1 个（archived 不计入）
+
+    // 反向：OpenCode 满 5（全 running）不挡 DSH 新建；DSH 池空 → pool_total<5 自动新建
+    const st2 = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    const ocIds = Array.from({ length: 5 }, (_, i) => 'ses_oc_full_indep_' + i)
+    st2.sessions = ocIds.map((sid, i) => ({
+      id: sid, title: `[awf] [im] [OC 满池 ${i}]`, directory: pdir, time: { created: 100, updated: 9000 - i },
+    }))
+    st2.active = Object.fromEntries(ocIds.map((sid) => [sid, { type: 'running' }]))
+    writeFileSync(fixture.ocState, JSON.stringify(st2))
+    seedAwfPool(fixture, [], ['session-dsh-1'])
+
+    const ocFullSnap = await runPeer(['pool', '--project', fixture.project, '--client', 'opencode', '--json'], env, fixture.project)
+    assert.equal(JSON.parse(ocFullSnap.stdout).pool_total, 5)
+
+    const dshCreated = await runPeer(
+      ['send', '--pool', 'DSH 独立池任务', '--project', fixture.project, '--client', 'dsh',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(dshCreated.code, 0, dshCreated.stderr)
+    const dshTask = JSON.parse(dshCreated.stdout)
+    assert.equal(dshTask.pool.created, true)
+    assert.match(dshTask.session_id, /^session-/)
+    assert.equal(dshTask.pool.pool_total, 1) // 新建后 DSH 池只有 1 个，不是 5+1
+
+    // OpenCode 仍满 5：模拟 DSH 首轮结束回到 idle → DSH 仍可复用自己这个 idle（不被 OpenCode 满池挡住）
+    fixture.dshState.pool.sessions.find((s) => s.sessionId === dshTask.session_id).running = false
+    const dshReuse = await runPeer(
+      ['send', '--pool', 'DSH 独立池复用任务', '--project', fixture.project, '--client', 'dsh',
+        '--sender', 'tester', '--no-reply', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(dshReuse.code, 0, dshReuse.stderr)
+    const dshTask2 = JSON.parse(dshReuse.stdout)
+    assert.equal(dshTask2.session_id, dshTask.session_id)
+    assert.notEqual(dshTask2.pool.created, true)
+    assert.equal(dshTask2.pool.pool_total, 1)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})

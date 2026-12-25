@@ -104,7 +104,7 @@ skills/ 各流程技能，AGENTS.md 路由内联状态机 + 强制加载技能�
   - `send --title "<新标题>"` 在复用已有会话时、发 prompt 之前先更新会话标题（DSH `session/rename` RPC、OpenCode `PATCH /api/session/{id}`、Codex app-server `thread/name/set`）。给常驻 Worker 用「任务用途」作标题，后续按标题找 Worker 才不会认错
   - DSH 会话还必须属于 `--project` 对应的 DSH 项目工作区：`awf-peer` 先 `workspace/create` 校验，不属同一工作区时尝试 `workspace/attachSession`，当前 DSH 不支持该 RPC 就直接报错且不发送 prompt（不会直接改运行中的 `workspace.json`）
   - `send` 默认在任务完成/失败/超时后把结果（task_id、状态、摘要）回传到发起会话；`--reply-to <client>:<session>` 可指定，`--no-reply` 关闭；异步派发也会自动回传，同一状态不重复
-  - 规则对任意客户端、任意方向一致（OpenCode / DSH / Codex 任一方发起、派给任一方）；能力差异走适配层（`--client` 可指定池/检测目标），缺能力或探测失败时明确报错，不能静默跳过。项目级 `[awf]` 复用池 / 上限 5 / 上下文健康 / 超限归档重建对三端均已适配。未识别到发起会话（缺会话环境变量）时 `send` 会警告本次不会自动回传
+  - 规则对任意客户端、任意方向一致（OpenCode / DSH / Codex 任一方发起、派给任一方）；能力差异走适配层（`--client` 可指定池/检测目标），缺能力或探测失败时明确报错，不能静默跳过。项目级 `[awf]` 复用池 / 上限 5（**per (client, project) 各 5，独立计数**）/ 上下文健康 / 超限归档重建对三端均已适配。未识别到发起会话（缺会话环境变量）时 `send` 会警告本次不会自动回传
   - `wait <task_id>` 取结果、`read` 读最近消息、`status` 看派发任务
 - **没有常驻 Worker 时**：同目录一次性 CLI
   - `claude-run -C <目标目录>`（默认只读，写需 `--write`）
