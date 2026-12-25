@@ -91,6 +91,27 @@ if os.environ.get("FAKE_OC_NEEDS_START") == "1":
 if args[:2] == ["api", "get"] and args[2] == "/api/project":
     print(json.dumps(load().get("projects", [])))
     sys.exit(0)
+if args[:2] == ["api", "get"] and args[2].split("?")[0] == "/api/session":
+    from urllib.parse import urlparse, parse_qs
+    st = load()
+    q = parse_qs(urlparse(args[2]).query)
+    directory = (q.get("directory") or [None])[0]
+    rows = st.get("sessions", [])
+    if directory:
+        rows = [r for r in rows if (r.get("directory") or (r.get("location") or {}).get("directory")) == directory]
+    if q.get("archived"):
+        want = q["archived"][0] == "true"
+        rows = [r for r in rows if bool((r.get("time") or {}).get("archived")) == want]
+    print(json.dumps({"data": rows}))
+    sys.exit(0)
+if args[:2] == ["api", "get"] and args[2].startswith("/api/experimental/session/") and args[2].endswith("/context/usage"):
+    sid = args[2].split("/")[4]
+    st = load()
+    usage = (st.get("context_usage") or {}).get(sid)
+    if not usage:
+        sys.exit(2)
+    print(json.dumps({"data": {"sessionID": sid, "estimatedTotal": usage.get("estimatedTotal", 0), "window": {"limit": usage.get("limit", 200000)}}}))
+    sys.exit(0)
 if args[:2] == ["api", "post"] and args[2] == "/api/session":
     data = {}
     if "--data" in args:
@@ -101,6 +122,10 @@ if args[:2] == ["api", "post"] and args[2] == "/api/session":
     await_sessions = st.setdefault("sync_sessions", [])
     sid = "ses_sync_" + str(len(await_sessions) + 1)
     await_sessions.append({"id": sid, "directory": path})
+    st.setdefault("sessions", []).append({
+        "id": sid, "title": data.get("title") or "new session", "directory": path,
+        "time": {"created": 9000, "updated": 9000},
+    })
     if not any(p.get("canonical") == path for p in await_projects):
         await_projects.append({"id": "proj_sync_" + str(len(await_projects) + 1), "canonical": path})
     save(st)
@@ -118,6 +143,12 @@ if args[:2] == ["api", "patch"] and args[2].startswith("/api/session/"):
     st = load()
     sid = args[2].rsplit("/", 1)[-1]
     st.setdefault("session_titles", {})[sid] = data.get("title")
+    for row in st.get("sessions", []):
+        if row.get("id") == sid:
+            if data.get("title") is not None:
+                row["title"] = data.get("title")
+            if "archived" in data:
+                row.setdefault("time", {})["archived"] = int(time.time() * 1000) if data.get("archived") else 0
     save(st)
     print(json.dumps({"data": {"id": sid, "title": data.get("title")}}))
     sys.exit(0)
@@ -134,7 +165,7 @@ elif args[:2] == ["api", "post"]:
     save(st)
     print(json.dumps({"data": {"id": data.get("id", "msg_reply_ok")}}))
 elif args[:2] == ["api", "get"] and args[2] == "/api/session/active":
-    print(json.dumps({"data": {}}))
+    print(json.dumps({"data": load().get("active", {})}))
 elif args[:2] == ["api", "get"] and "/message?" in args[2]:
     limit = 100
     if "limit=" in args[2]:
@@ -161,7 +192,7 @@ else:
   // fake codex CLI
   const fakeCodex = join(bin, 'codex')
   writeFileSync(fakeCodex, `#!/usr/bin/env python3
-import sys
+import json, os, sqlite3, sys, time
 args = sys.argv[1:]
 if args[:2] == ["exec", "resume"]:
     message = args[-1]
@@ -174,6 +205,63 @@ if args[:2] == ["exec", "resume"]:
             with open(reply_log, "a") as fh:
                 fh.write(args[args.index("--all") + 1] + "\\n" + message + "\\n")
     sys.stdout.write("{}")
+    sys.exit(0)
+if args[:1] == ["app-server"]:
+    def db():
+        home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+        return sqlite3.connect(os.path.join(home, "state_5.sqlite"))
+    for line in sys.stdin:
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception:
+            continue
+        rid = msg.get("id")
+        if rid is None:
+            continue
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"serverInfo": {"name": "fake-codex", "version": "0.1"}}}), flush=True)
+        elif method == "thread/name/set":
+            try:
+                conn = db()
+                conn.execute("UPDATE threads SET name = ? WHERE id = ?", (params.get("name"), params.get("threadId")))
+                conn.commit()
+                conn.close()
+                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
+            except Exception as error:
+                print(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"message": str(error)}}), flush=True)
+        elif method == "thread/start":
+            sid = "01a2b3c4-0000-7000-8000-" + "%012x" % (int(time.time() * 1000) % (1 << 48))
+            cwd = params.get("cwd") or ""
+            home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+            day = os.path.join(home, "sessions", "2026", "12", "26")
+            os.makedirs(day, exist_ok=True)
+            rollout = os.path.join(day, "rollout-2026-12-26T00-00-00-" + sid + ".jsonl")
+            with open(rollout, "w") as fh:
+                fh.write(json.dumps({"type": "session_meta", "payload": {"session_id": sid, "id": sid, "cwd": cwd, "runtime_workspace_roots": [cwd], "timestamp": "2026-12-26T00:00:00Z"}}) + "\\n")
+                fh.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "[awf] new thread"}]}}) + "\\n")
+            try:
+                conn = db()
+                conn.execute("INSERT INTO threads (id, name, cwd, archived, rollout_path, updated_at) VALUES (?, ?, ?, 0, ?, ?)", (sid, "", cwd, rollout, int(time.time())))
+                conn.commit()
+                conn.close()
+            except Exception as error:
+                print(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"message": str(error)}}), flush=True)
+                continue
+            print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": sid}}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"message": "unsupported method: " + str(method)}}), flush=True)
+    sys.exit(0)
+if args[:1] == ["archive"]:
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    conn = sqlite3.connect(os.path.join(home, "state_5.sqlite"))
+    conn.execute("UPDATE threads SET archived = 1 WHERE id = ?", (args[1] if len(args) > 1 else "",))
+    conn.commit()
+    conn.close()
     sys.exit(0)
 sys.exit(2)
 `)
@@ -220,11 +308,22 @@ sys.exit(2)
         path TEXT NOT NULL,
         PRIMARY KEY (project_id, position)
       );
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        cwd TEXT,
+        archived INTEGER NOT NULL DEFAULT 0,
+        rollout_path TEXT,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
     `)
     db.prepare('INSERT INTO projects (id, name, metadata, position, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
       .run('sentinel-project', 'sentinel', '{}', 1, 1, 1)
     db.prepare('INSERT INTO project_roots (project_id, position, path) VALUES (?, ?, ?)')
       .run('sentinel-project', 0, '/sentinel/not-a-path')
+    db.prepare('INSERT INTO threads (id, name, cwd, archived, rollout_path, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(codexSession, null, project, 0,
+        join(rolloutDir, `rollout-2026-12-24T10-00-00-${codexSession}.jsonl`), 1700000000)
     db.close()
   }
 
@@ -461,7 +560,7 @@ sys.exit(2)
   env.AWF_PROJECT_SYNC = '0'
   return {
     base, project, env, codexSession, dshServer, dshState, dshGate, ocState,
-    codexConfig, codexGlobalState, codexStateDb, claudeConfig,
+    codexConfig, codexGlobalState, codexStateDb, codexHome, claudeConfig,
   }
 }
 
@@ -891,41 +990,41 @@ test('awf-peer: Codex 发起 → OpenCode 目标，结果回发原 Codex 发起�
   }
 })
 
-test('awf-peer: 目标客户端缺 --title 能力时明确报错且不派发', async () => {
+test('awf-peer: Codex 目标 --title 通过 app-server thread/name/set 落地改名', async () => {
   const fixture = await makeFixture()
   try {
-    const before = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
     const env = { ...fixture.env, AWF_PEER_CALLER: 'codex', CODEX_THREAD_ID: fixture.codexSession }
     const sent = await runPeer(
-      ['send', 'codex:' + fixture.codexSession, 'no title capability', '--title', '不应该成功', '--project', fixture.project, '--json'],
+      ['send', 'codex:' + fixture.codexSession, 'codex title', '--title', 'codex 新标题', '--project', fixture.project, '--json'],
       env, fixture.project,
     )
-    assert.equal(sent.code, 1)
-    assert.match(sent.stderr, /codex 不支持修改会话标题/)
-    assert.match(sent.stderr, /opencode、dsh/)
-    const after = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
-    assert.equal(after, before, '能力缺口应在派发/落 task 前拒绝')
+    assert.equal(sent.code, 0, sent.stderr)
+    const db = new DatabaseSync(fixture.codexStateDb, { readOnly: true })
+    const row = db.prepare('SELECT name FROM threads WHERE id = ?').get(fixture.codexSession)
+    db.close()
+    assert.equal(row.name, 'codex 新标题')
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
 })
 
-test('awf-peer: --worker 选中 Codex 后 --title 同样明确报错且不落 task', async () => {
+test('awf-peer: --worker 选中 Codex 后 --title 也能改名并派发', async () => {
   const fixture = await makeFixture()
   seedDshWorkspace(fixture)
   try {
-    const before = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
     const sent = await runPeer(
-      ['send', '--worker', 'pet-worker-codex', 'worker title reject', '--title', '不应该成功',
+      ['send', '--worker', 'pet-worker-codex', 'worker title rename', '--title', 'pet-worker codex 新名字',
         '--project', fixture.project, '--json'],
       { ...fixture.env, AWF_PEER_CALLER: 'dsh' },
       fixture.project,
     )
-    assert.equal(sent.code, 1)
-    assert.match(sent.stderr, /codex 不支持修改会话标题/)
-    const after = JSON.parse((await runPeer(['status', '--json'], fixture.env, fixture.project)).stdout).length
-    assert.equal(after, before)
+    assert.equal(sent.code, 0, sent.stderr)
+    assert.equal(JSON.parse(sent.stdout).session_id, fixture.codexSession)
+    const db = new DatabaseSync(fixture.codexStateDb, { readOnly: true })
+    const row = db.prepare('SELECT name FROM threads WHERE id = ?').get(fixture.codexSession)
+    db.close()
+    assert.equal(row.name, 'pet-worker codex 新名字')
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -1649,6 +1748,167 @@ test('awf-peer: 池任务上下文超限 → 自动归档旧会话、新建 [awf
     assert.equal(body.overflow_retry.from, 'session-awf-ov')
     assert.deepEqual(fixture.dshState.archivedRequests, ['session-awf-ov'])
     assert.match(body.result || '', /auto reply/)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: OpenCode 池：idle/running/archived/skipped-self 分类，--pool 改名派发并只占 idle', async () => {
+  const fixture = await makeFixture()
+  try {
+    const other = join(fixture.base, 'other-project-oc')
+    mkdirSync(other, { recursive: true })
+    const st = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    const pdir = realpathSync(fixture.project)
+    st.sessions = [
+      { id: 'ses_awf_idle', title: '[awf] [im] [旧任务]', directory: pdir, time: { created: 100, updated: 5000 } },
+      { id: 'ses_awf_busy', title: '[awf] [uxrsample] [忙]', directory: pdir, time: { created: 100, updated: 6000 } },
+      { id: 'ses_awf_archived', title: '[awf] [im] [已归档]', directory: pdir, time: { created: 100, updated: 7000, archived: 7000 } },
+      { id: 'ses_awf_self', title: '[awf] [lead] [本会话]', directory: pdir, time: { created: 100, updated: 8000 } },
+      { id: 'ses_plain', title: '普通会话', directory: pdir, time: { created: 100, updated: 9000 } },
+      { id: 'ses_child', title: '[awf] [im] [子会话]', directory: pdir, parentID: 'ses_awf_idle', time: { created: 100, updated: 9500 } },
+      { id: 'ses_other', title: '[awf] [im] [别的项目]', directory: other, time: { created: 100, updated: 9600 } },
+    ]
+    st.active = { ses_awf_busy: { type: 'running' } }
+    st.context_usage = { ses_awf_idle: { estimatedTotal: 10000, limit: 100000 } }
+    writeFileSync(fixture.ocState, JSON.stringify(st))
+
+    const env = { ...fixture.env, OPENCODE_SESSION_ID: 'ses_awf_self' }
+    const pool = await runPeer(['pool', '--client', 'opencode', '--project', fixture.project, '--json'], env, fixture.project)
+    assert.equal(pool.code, 0, pool.stderr)
+    const snapshot = JSON.parse(pool.stdout)
+    assert.equal(snapshot.client, 'opencode')
+    assert.deepEqual(snapshot.idle.map((s) => s.session_id), ['ses_awf_idle'])
+    assert.deepEqual(snapshot.running.map((s) => s.session_id), ['ses_awf_busy'])
+    assert.deepEqual(snapshot.archived.map((s) => s.session_id), ['ses_awf_archived'])
+    assert.deepEqual(snapshot.skipped_self.map((s) => s.session_id), ['ses_awf_self'])
+    assert.equal(snapshot.pool_total, 3)
+    assert.equal(snapshot.reusable_total, 2)
+    assert.equal(snapshot.idle[0].context.percent, 10)
+    assert.equal(snapshot.idle[0].context.state, 'ok')
+
+    const sent = await runPeer(
+      ['send', '--pool', '做个小任务', '--project', fixture.project, '--client', 'opencode',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const task = JSON.parse(sent.stdout)
+    assert.equal(task.client, 'opencode')
+    assert.equal(task.session_id, 'ses_awf_idle')
+    assert.equal(task.title, '[awf] [tester] [做个小任务]')
+    assert.equal(task.pool.previous_title, '[awf] [im] [旧任务]')
+    assert.match(task.result || '', /opencode reply: 做个小任务/)
+    const after = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    assert.equal(after.sessions.find((s) => s.id === 'ses_awf_idle').title, '[awf] [tester] [做个小任务]')
+    assert.equal(after.sessions.find((s) => s.id === 'ses_awf_busy').title, '[awf] [uxrsample] [忙]')
+
+    // 第二轮：把已完成的 idle 也标成 running（全忙）→ 全忙池未满 5 时新建；不占用 running
+    const st2 = JSON.parse(readFileSync(fixture.ocState, 'utf8'))
+    st2.active = { ses_awf_busy: { type: 'running' }, ses_awf_idle: { type: 'running' } }
+    writeFileSync(fixture.ocState, JSON.stringify(st2))
+    const second = await runPeer(
+      ['send', '--pool', '第二个任务', '--project', fixture.project, '--client', 'opencode',
+        '--sender', 'tester', '--no-reply', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(second.code, 0, second.stderr)
+    const body2 = JSON.parse(second.stdout)
+    assert.equal(body2.pool.created, true)
+    assert.match(body2.session_id, /^ses_sync_/)
+    assert.equal(body2.pool.previous_title, '[awf] [tester] [第二个任务]')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: Codex 池：threads 表分类、token_count 上下文、--pool 改名派发并排除 archived', async () => {
+  const fixture = await makeFixture()
+  try {
+    const other = join(fixture.base, 'other-project-codex')
+    mkdirSync(other, { recursive: true })
+    const rollDir = join(fixture.codexHome, 'sessions', '2026', '12', '25')
+    mkdirSync(rollDir, { recursive: true })
+    const id = (n) => '01a2b3c4-0000-7000-8000-' + String(n).padStart(12, '0')
+    const addThread = (sid, name, { cwd = fixture.project, archived = 0, updatedAt = 1700000000, events = [] } = {}) => {
+      const path = join(rollDir, `rollout-2026-12-25T10-00-00-${sid}.jsonl`)
+      const lines = [
+        { type: 'session_meta', payload: { session_id: sid, id: sid, cwd, timestamp: '2026-12-25T10:00:00Z' } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: name }] } },
+        ...events,
+      ]
+      writeFileSync(path, lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
+      return path
+    }
+    const insertThread = (sid, name, path, archived, updatedAt, cwd = fixture.project) => {
+      const db = new DatabaseSync(fixture.codexStateDb)
+      db.prepare('INSERT INTO threads (id, name, cwd, archived, rollout_path, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(sid, name, cwd, archived, path, updatedAt)
+      db.close()
+    }
+    const idleId = id(1)
+    const busyId = id(2)
+    const archivedId = id(3)
+    const selfId = id(4)
+    const otherId = id(5)
+    const plainId = id(6)
+    const idlePath = addThread(idleId, '[awf] [im] [旧任务]', {
+      updatedAt: 1700000001,
+      events: [
+        { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { total_tokens: 10000 }, model_context_window: 100000 } } },
+        { type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'old' } },
+      ],
+    })
+    insertThread(idleId, '[awf] [im] [旧任务]', idlePath, 0, 1700000001)
+    const busyPath = addThread(busyId, '[awf] [uxrsample] [忙]', {
+      updatedAt: 1700000002,
+      events: [{ type: 'event_msg', payload: { type: 'task_started' } }],
+    })
+    insertThread(busyId, '[awf] [uxrsample] [忙]', busyPath, 0, 1700000002)
+    const archivedPath = addThread(archivedId, '[awf] [im] [已归档]', { updatedAt: 1700000003 })
+    insertThread(archivedId, '[awf] [im] [已归档]', archivedPath, 1, 1700000003)
+    const selfPath = addThread(selfId, '[awf] [lead] [本会话]', { updatedAt: 1700000004 })
+    insertThread(selfId, '[awf] [lead] [本会话]', selfPath, 0, 1700000004)
+    const otherPath = addThread(otherId, '[awf] [im] [别的项目]', { cwd: other, updatedAt: 1700000005 })
+    insertThread(otherId, '[awf] [im] [别的项目]', otherPath, 0, 1700000005, other)
+    const plainPath = addThread(plainId, 'pet-worker codex', { updatedAt: 1700000006 })
+    insertThread(plainId, 'pet-worker codex', plainPath, 0, 1700000006)
+
+    const env = { ...fixture.env, CODEX_THREAD_ID: selfId }
+    const pool = await runPeer(['pool', '--client', 'codex', '--project', fixture.project, '--json'], env, fixture.project)
+    assert.equal(pool.code, 0, pool.stderr)
+    const snapshot = JSON.parse(pool.stdout)
+    assert.equal(snapshot.client, 'codex')
+    assert.deepEqual(snapshot.idle.map((s) => s.session_id), [idleId])
+    assert.deepEqual(snapshot.running.map((s) => s.session_id), [busyId])
+    assert.deepEqual(snapshot.archived.map((s) => s.session_id), [archivedId])
+    assert.deepEqual(snapshot.skipped_self.map((s) => s.session_id), [selfId])
+    assert.equal(snapshot.pool_total, 3)
+    assert.equal(snapshot.reusable_total, 2)
+    assert.equal(snapshot.idle[0].context.percent, 10)
+    assert.equal(snapshot.idle[0].context.state, 'ok')
+
+    const sent = await runPeer(
+      ['send', '--pool', '做个小任务', '--project', fixture.project, '--client', 'codex',
+        '--sender', 'tester', '--no-reply', '--wait', '--timeout', '15', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const task = JSON.parse(sent.stdout)
+    assert.equal(task.client, 'codex')
+    assert.equal(task.session_id, idleId)
+    assert.equal(task.title, '[awf] [tester] [做个小任务]')
+    assert.equal(task.pool.previous_title, '[awf] [im] [旧任务]')
+    assert.match(task.result || '', /codex reply: 做个小任务/)
+    const db = new DatabaseSync(fixture.codexStateDb, { readOnly: true })
+    const row = db.prepare('SELECT name FROM threads WHERE id = ?').get(idleId)
+    db.close()
+    assert.equal(row.name, '[awf] [tester] [做个小任务]')
+    const busyDb = new DatabaseSync(fixture.codexStateDb, { readOnly: true })
+    assert.equal(busyDb.prepare('SELECT name FROM threads WHERE id = ?').get(busyId).name, '[awf] [uxrsample] [忙]')
+    busyDb.close()
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

@@ -18,3 +18,4 @@
 2026-12-25 23:10 | mode=full | task_id=DEV-255 | skill=dev | reason=跨客户端派发规则统一到 awf-peer/agent-dispatch：新增能力适配/拒绝、补测试与 SKILL 文档，涉及共享脚本与测试，需完整流程 | outcome=recorded
 2026-12-25 23:12 | mode=full | task_id=DEV-256 | skill=dev | reason=把一任务一 worktree 规范写入 agent-dispatch/dev/team-flow/agent-workflow-scaffold 技能与 AGENTS.md 模板并补 smoke 断言，涉及共享写点与契约 | outcome=进入 current
 2026-12-26 00:06 | mode=full | task_id=DEV-257 | skill=dev | reason=按老板新规改 worktree 合入措辞为验证 + 独立复核 PASS 后自动合入并清理；涉共享技能/模板/契约与测试，随后 rebase + 自动合入 dev | outcome=进入 current
+2026-12-26 00:19 | mode=full | task_id=DEV-258 | skill=dev | reason=跨客户端池适配实现：改 awf-peer/SKILL/测试，需验证与独立复核（skills/dev 手册） | outcome=recorded

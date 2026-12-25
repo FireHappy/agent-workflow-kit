@@ -58,7 +58,7 @@ CLIENTS = ("opencode", "dsh", "codex")
 CLIENT_CAPABILITIES = {
     "opencode": {"title": True, "auto_start": True, "reply": True, "workspace_group": True},
     "dsh": {"title": True, "auto_start": True, "reply": True, "workspace_group": True},
-    "codex": {"title": False, "auto_start": False, "reply": True, "workspace_group": False},
+    "codex": {"title": True, "auto_start": False, "reply": True, "workspace_group": False},
 }
 DEFAULT_STATE_DIR = Path(os.environ.get("AWF_PEER_HOME") or (Path.home() / ".agents" / ".awf-peer"))
 
@@ -209,11 +209,25 @@ def assert_session_in_project(client: str, project: str, session_id: str) -> Non
     """OpenCode / Codex 也必须在派发前确认目标会话属于 --project（不能只靠列表筛选）。"""
     if client == "opencode":
         sessions = opencode_list(project, 100000)
+        if any(session.get("session_id") == session_id for session in sessions):
+            return
+        # `opencode session list` 不含已归档会话；池候选来自 /api/session（含归档），
+        # 所以再按 API 行核一次归属，避免池选中的会话被误判为跨项目。
+        try:
+            rows = opencode_session_rows(project)
+        except PeerError:
+            rows = []
+        if any(
+            str(row.get("id") or "") == session_id
+            and path_in_project(opencode_row_directory(row), project)
+            for row in rows
+        ):
+            return
     elif client == "codex":
         sessions = codex_list(project, 100000)
     else:
         return
-    if any(session.get("session_id") == session_id for session in sessions):
+    if client == "codex" and any(session.get("session_id") == session_id for session in sessions):
         return
     label = {"opencode": "OpenCode", "codex": "Codex"}.get(client, client)
     raise PeerError(
@@ -684,6 +698,79 @@ def opencode_finalize(task: dict) -> None:
         tail = read_log_tail(task.get("log_path")) or f"进程退出码 {rc}"
         task["error"] = f"OpenCode 执行失败（退出码 {rc}）：{short_text(tail, 1000)}"
         task["status"] = "error"
+
+
+def opencode_session_rows(project: str) -> list:
+    """OpenCode 顶层会话（含已归档；行内 time.archived 判定归档，parentID 子会话忽略）。"""
+    query = "/api/session?directory=%s&limit=200" % urllib.parse.quote(project, safe="")
+    raw = run_json_command([opencode_bin(), "api", "get", query], project, timeout=20)
+    rows = raw.get("data") if isinstance(raw, dict) else raw
+    if not isinstance(rows, list):
+        return []
+    return [
+        row for row in rows
+        if isinstance(row, dict) and row.get("id") and not row.get("parentID")
+    ]
+
+
+def opencode_row_directory(row: dict) -> str:
+    location = row.get("location") if isinstance(row.get("location"), dict) else {}
+    return str(row.get("directory") or location.get("directory") or "")
+
+
+def opencode_row_updated(row: dict) -> int:
+    time_info = row.get("time") if isinstance(row.get("time"), dict) else {}
+    value = time_info.get("updated") or row.get("updated") or 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def opencode_context_pressure(project: str, session_id: str):
+    """OpenCode 上下文用量（experimental context/usage）→ contextPressure 形状。"""
+    path = "/api/experimental/session/%s/context/usage" % urllib.parse.quote(session_id, safe="")
+    try:
+        raw = run_json_command([opencode_bin(), "api", "get", path], project, timeout=20)
+    except PeerError:
+        return None
+    data = raw.get("data") if isinstance(raw, dict) else raw
+    if not isinstance(data, dict):
+        return None
+    window = data.get("window") if isinstance(data.get("window"), dict) else {}
+    limit = window.get("limit")
+    total = data.get("estimatedTotal")
+    if not isinstance(limit, (int, float)) or limit <= 0 or not isinstance(total, (int, float)):
+        return None
+    return {"pressureTokens": int(total), "contextWindow": int(limit)}
+
+
+def opencode_archive_session(project: str, session_id: str) -> None:
+    path = "/api/session/" + urllib.parse.quote(session_id, safe="")
+    try:
+        run_json_command(
+            [opencode_bin(), "api", "patch", path, "--data", json.dumps({"archived": True})],
+            project, timeout=20,
+        )
+    except PeerError as error:
+        raise PeerError(f"归档 OpenCode 会话失败：{error}")
+
+
+def opencode_create_session(project: str, title: str) -> str:
+    payload = {"title": title, "location": {"directory": project}}
+    try:
+        raw = run_json_command(
+            [opencode_bin(), "api", "post", "/api/session", "--data",
+             json.dumps(payload, ensure_ascii=False)],
+            project, timeout=60,
+        )
+    except PeerError as error:
+        raise PeerError(f"新建 OpenCode 会话失败：{error}")
+    data = raw.get("data") if isinstance(raw, dict) else raw
+    session_id = str(data.get("id") or "") if isinstance(data, dict) else ""
+    if not session_id:
+        raise PeerError("OpenCode session create 未返回 id：%r" % (raw,))
+    return session_id
 
 
 # ---------------------------------------------------------------------------
@@ -1396,6 +1483,7 @@ def dsh_pool_snapshot(api: DshApi, project: str, message: str = "") -> dict:
     settings = context_settings()
     snapshot = {
         "ok": True,
+        "client": "dsh",
         "project": project,
         "pool_total": 0,
         "reusable_total": 0,
@@ -1482,11 +1570,254 @@ def dsh_pool_snapshot(api: DshApi, project: str, message: str = "") -> dict:
     return snapshot
 
 
+def _pool_template(project: str, settings: dict, client: str) -> dict:
+    return {
+        "ok": True,
+        "client": client,
+        "project": project,
+        "pool_total": 0,
+        "reusable_total": 0,
+        "workspace_id": "",
+        "workspace_session_count": 0,
+        "idle": [],
+        "running": [],
+        "claimed": [],
+        "ungrouped": [],
+        "archived": [],
+        "skipped_self": [],
+        "available": False,
+        "fallback": "wait",
+        "limit": settings["pool_limit"],
+        "thresholds": {
+            "warn": settings["warn_percent"],
+            "reclaim": settings["reclaim_percent"],
+            "safety_margin": settings["safety_margin_percent"],
+        },
+    }
+
+
+def _pool_entry_simple(session_id, title, updated_at, status) -> dict:
+    value = str(title or "") or "(untitled)"
+    return {
+        "session_id": str(session_id or ""),
+        "title": value,
+        "sender": awf_title_sender(value),
+        "status": status,
+        "updated_at": updated_at or 0,
+    }
+
+
+def opencode_pool_snapshot(project: str, message: str = "") -> dict:
+    """OpenCode 项目级 [awf] 会话池快照（idle/running/claimed/archived/skipped_self）。"""
+    settings = context_settings()
+    snapshot = _pool_template(project, settings, "opencode")
+    try:
+        rows = opencode_session_rows(project)
+    except PeerError as error:
+        raise PeerError(f"OpenCode 会话列表读取失败：{error}")
+    try:
+        active = opencode_active_ids(project)
+    except PeerError:
+        active = set()
+    claims = load_pool_claims()
+    claims_changed = False
+    for session_id in list(claims.keys()):
+        if not pool_claim_active(claims.get(session_id)):
+            claims.pop(session_id, None)
+            claims_changed = True
+    pool_rows = []
+    for row in rows:
+        if not path_in_project(opencode_row_directory(row), project):
+            continue
+        if not is_awf_title(row.get("title")):
+            continue
+        pool_rows.append(row)
+    snapshot["pool_total"] = len(pool_rows)
+    if not pool_rows:
+        if claims_changed:
+            save_pool_claims(claims)
+        return snapshot
+    self_session = os.environ.get("OPENCODE_SESSION_ID") or ""
+    for row in pool_rows:
+        session_id = str(row.get("id") or "")
+        title = str(row.get("title") or "")
+        updated_at = opencode_row_updated(row)
+        time_info = row.get("time") if isinstance(row.get("time"), dict) else {}
+        if time_info.get("archived"):
+            snapshot["archived"].append(_pool_entry_simple(session_id, title, updated_at, "archived"))
+            continue
+        if self_session and session_id == self_session:
+            snapshot["skipped_self"].append(_pool_entry_simple(session_id, title, updated_at, "skipped_self"))
+            continue
+        if session_id in active:
+            if session_id in claims:
+                claims.pop(session_id, None)
+                claims_changed = True
+            snapshot["running"].append(_pool_entry_simple(session_id, title, updated_at, "running"))
+        elif session_id in claims:
+            snapshot["claimed"].append(_pool_entry_simple(session_id, title, updated_at, "claimed"))
+        else:
+            snapshot["idle"].append(_pool_entry_simple(session_id, title, updated_at, "idle"))
+    if claims_changed:
+        save_pool_claims(claims)
+    for bucket in ("idle", "running", "claimed", "ungrouped", "archived", "skipped_self"):
+        snapshot[bucket].sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    snapshot["reusable_total"] = (
+        len(snapshot["idle"]) + len(snapshot["running"]) + len(snapshot["claimed"])
+    )
+    snapshot["pool_total"] = len(pool_rows) - len(snapshot["archived"])
+    snapshot["available"] = bool(snapshot["idle"])
+    for entry in snapshot["idle"]:
+        pressure = opencode_context_pressure(project, entry["session_id"])
+        if pressure is not None:
+            entry["context"] = context_state(pressure, settings, message)
+    return snapshot
+
+
+def codex_pool_snapshot(project: str, message: str = "") -> dict:
+    """Codex 项目级 [awf] 会话池快照：threads.name 是否 [awf] 开头、threads.archived 是否归档。"""
+    settings = context_settings()
+    snapshot = _pool_template(project, settings, "codex")
+    thread_rows = codex_thread_rows()
+    claims = load_pool_claims()
+    claims_changed = False
+    for session_id in list(claims.keys()):
+        if not pool_claim_active(claims.get(session_id)):
+            claims.pop(session_id, None)
+            claims_changed = True
+    pool_rows = []
+    for row in thread_rows.values():
+        if not path_in_project(str(row.get("cwd") or ""), project):
+            continue
+        if not is_awf_title(str(row.get("name") or "")):
+            continue
+        pool_rows.append(row)
+    snapshot["pool_total"] = len(pool_rows)
+    if not pool_rows:
+        if claims_changed:
+            save_pool_claims(claims)
+        return snapshot
+    self_session = (
+        os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID") or ""
+    )
+    rollout_paths = {}
+    for row in pool_rows:
+        session_id = str(row.get("id") or "")
+        title = str(row.get("name") or "")
+        updated_at = int(row.get("updated_at") or 0)
+        if updated_at and updated_at < 10 ** 12:
+            updated_at *= 1000
+        if row.get("archived"):
+            snapshot["archived"].append(_pool_entry_simple(session_id, title, updated_at, "archived"))
+            continue
+        if self_session and session_id == self_session:
+            snapshot["skipped_self"].append(_pool_entry_simple(session_id, title, updated_at, "skipped_self"))
+            continue
+        rollout_path = Path(str(row.get("rollout_path") or ""))
+        rollout_paths[session_id] = rollout_path
+        running = False
+        if str(rollout_path) and rollout_path.is_file():
+            running = codex_status(rollout_path) == "running"
+        if running:
+            if session_id in claims:
+                claims.pop(session_id, None)
+                claims_changed = True
+            snapshot["running"].append(_pool_entry_simple(session_id, title, updated_at, "running"))
+        elif session_id in claims:
+            snapshot["claimed"].append(_pool_entry_simple(session_id, title, updated_at, "claimed"))
+        else:
+            snapshot["idle"].append(_pool_entry_simple(session_id, title, updated_at, "idle"))
+    if claims_changed:
+        save_pool_claims(claims)
+    for bucket in ("idle", "running", "claimed", "ungrouped", "archived", "skipped_self"):
+        snapshot[bucket].sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    snapshot["reusable_total"] = (
+        len(snapshot["idle"]) + len(snapshot["running"]) + len(snapshot["claimed"])
+    )
+    snapshot["pool_total"] = len(pool_rows) - len(snapshot["archived"])
+    snapshot["available"] = bool(snapshot["idle"])
+    for entry in snapshot["idle"]:
+        path = rollout_paths.get(entry["session_id"])
+        if path and path.is_file():
+            pressure = codex_context_pressure(path)
+            if pressure is not None:
+                entry["context"] = context_state(pressure, settings, message)
+    return snapshot
+
+
+def pool_snapshot_for(client: str, project: str, message: str = "") -> dict:
+    """按客户端取项目级 [awf] 会话池快照。"""
+    if client == "dsh":
+        api, _rows = dsh_connect()
+        snapshot = dsh_pool_snapshot(api, project, message)
+    elif client == "opencode":
+        snapshot = opencode_pool_snapshot(project, message)
+    elif client == "codex":
+        snapshot = codex_pool_snapshot(project, message)
+    else:
+        raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
+    snapshot["client"] = client
+    return snapshot
+
+
+def pool_archive_for(client: str, project: str, session_id: str) -> None:
+    """按客户端归档一个池会话（归档后才能腾出名额 / 丢弃超限上下文）。"""
+    if client == "dsh":
+        api, _rows = dsh_connect()
+        pool_archive_session(api, session_id)
+    elif client == "opencode":
+        opencode_archive_session(project, session_id)
+    elif client == "codex":
+        codex_archive_session(session_id)
+    else:
+        raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
+
+
+def pool_create_for(client: str, project: str, snapshot: dict, title: str) -> str:
+    """按客户端新建一个 [awf] 池会话（仅超限回收 / 池上限规则允许时调用）。"""
+    if client == "dsh":
+        api, _rows = dsh_connect()
+        return pool_create_session(api, project, snapshot, title)
+    if client == "opencode":
+        return opencode_create_session(project, title)
+    if client == "codex":
+        return codex_create_session(project, title)
+    raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
+
+
+def pool_running_now(client: str, project: str, session_id: str) -> bool:
+    """派发后立刻复查会话是否 confirmed running（用于决定 claim 还是本地兜底占用）。"""
+    if client == "dsh":
+        try:
+            api, _rows = dsh_connect()
+            rows = api.sessions()
+        except PeerError:
+            return False
+        return any(
+            isinstance(row, dict) and str(row.get("sessionId")) == session_id and row.get("running")
+            for row in rows
+        )
+    if client == "opencode":
+        try:
+            return session_id in opencode_active_ids(project)
+        except PeerError:
+            return False
+    if client == "codex":
+        try:
+            path = codex_session_path(session_id)
+        except PeerError:
+            return False
+        return codex_status(path) == "running"
+    return False
+
+
 def pool_no_idle_message(snapshot: dict) -> str:
     project = snapshot.get("project") or ""
+    client = snapshot.get("client") or "dsh"
+    label = {"dsh": "DSH", "opencode": "OpenCode", "codex": "Codex"}.get(client, client)
     if not snapshot.get("pool_total"):
         return (
-            f"项目 {project} 没有 [awf] 会话池（cwd=该项目、标题以 [awf] 开头的 DSH 会话 0 个）。"
+            f"项目 {project} 没有 [awf] 会话池（cwd=该项目、标题以 [awf] 开头的 {label} 会话 0 个）。"
             "awf-peer 不占用 running 会话；全 busy 且可用池未满上限时可新建 [awf] 会话，满 5 才等待空闲；idle 超过回收线时先归档再新建。"
         )
     parts = [
@@ -1510,7 +1841,12 @@ def pool_no_idle_message(snapshot: dict) -> str:
             ))
     archived_items = snapshot.get("archived") or []
     if archived_items:
-        parts.append("已归档（DSH ArchivedSessionGate 会让其回合 blocked，不参与复用；需要的话先在 DSH 取消归档）：")
+        if client == "dsh":
+            parts.append("已归档（DSH ArchivedSessionGate 会让其回合 blocked，不参与复用；需要的话先在 DSH 取消归档）：")
+        elif client == "opencode":
+            parts.append("已归档（不参与复用；需要的话先在 OpenCode 取消归档）：")
+        else:
+            parts.append("已归档（不参与复用；需要的话先在 Codex 取消归档）：")
         for item in archived_items[:10]:
             parts.append("- %s [archived] %s" % (
                 item.get("session_id"), short_text(item.get("title"), 60),
@@ -1521,7 +1857,8 @@ def pool_no_idle_message(snapshot: dict) -> str:
 
 def print_pool(snapshot: dict) -> None:
     print(f"project: {snapshot.get('project')}")
-    print(f"workspace: {snapshot.get('workspace_id') or '（无）'}")
+    if (snapshot.get("client") or "dsh") == "dsh":
+        print(f"workspace: {snapshot.get('workspace_id') or '（无）'}")
     print("pool: %d / %d  (reusable %d; idle %d / running %d / claimed %d / ungrouped %d / archived %d / skipped-self %d)" % (
         snapshot.get("pool_total") or 0,
         snapshot.get("limit") or 0,
@@ -1584,7 +1921,7 @@ def pool_archive_session(api: "DshApi", session_id: str) -> None:
     api.rpc("workspace/archiveSession", {"request": {"sessionId": session_id}}, timeout=60)
 
 
-def pool_trim_over_limit(api: "DshApi", project: str, snapshot: dict, settings: dict) -> list:
+def pool_trim_over_limit(client: str, project: str, snapshot: dict, settings: dict) -> list:
     """池超过上限：先归档过回收线的 idle，再按最旧归档 idle，直到回到上限。"""
     archived = []
     limit = int(settings["pool_limit"])
@@ -1597,7 +1934,7 @@ def pool_trim_over_limit(api: "DshApi", project: str, snapshot: dict, settings: 
     for entry in idle:
         if total <= limit:
             break
-        pool_archive_session(api, entry["session_id"])
+        pool_archive_for(client, project, entry["session_id"])
         archived.append(entry["session_id"])
         total -= 1
     return archived
@@ -1801,6 +2138,48 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
 
 
+def codex_state_db() -> Path:
+    return codex_home() / "state_5.sqlite"
+
+
+def codex_thread_rows() -> dict:
+    """读 Codex 线程表（name / archived / cwd / rollout_path），用于复用池。
+
+    Codex 的会话标题（thread/name/set）与归档标记都在 state_5.sqlite 的 threads 表里；
+    读不到（没有 state DB / 没有 threads 表）时返回空 dict，不阻断其他功能。
+    """
+    path = codex_state_db()
+    if not path.is_file():
+        return {}
+    try:
+        import sqlite3
+        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
+    except Exception:
+        return {}
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, name, cwd, archived, rollout_path, updated_at FROM threads"
+        ).fetchall()
+    except Exception:
+        return {}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    result = {}
+    for row in rows:
+        try:
+            item = dict(row)
+        except Exception:
+            continue
+        sid = str(item.get("id") or "")
+        if sid:
+            result[sid] = item
+    return result
+
+
 def codex_rollouts() -> list:
     root = codex_home() / "sessions"
     if not root.is_dir():
@@ -1907,7 +2286,144 @@ def codex_status(path: Path) -> str:
     return "idle"
 
 
+def codex_context_pressure(path: Path):
+    """Codex 上下文用量：最近一条 token_count 的 last_token_usage / model_context_window。"""
+    events = codex_tail_events(path, 2 * 1024 * 1024)
+    for event in reversed(events):
+        if event.get("type") != "event_msg":
+            continue
+        payload = event.get("payload") or {}
+        if payload.get("type") != "token_count":
+            continue
+        info = payload.get("info") or {}
+        usage = info.get("last_token_usage") or {}
+        window = info.get("model_context_window")
+        total = usage.get("total_tokens")
+        if isinstance(window, (int, float)) and window > 0 and isinstance(total, (int, float)):
+            return {"pressureTokens": int(total), "contextWindow": int(window)}
+    return None
+
+
+def codex_app_server_calls(calls: list, timeout: int = 30) -> list:
+    """在一个 `codex app-server` 进程里按顺序执行若干 JSON-RPC 方法调用（stdio，用完即关）。"""
+    import queue
+    import threading
+
+    try:
+        proc = subprocess.Popen(
+            [codex_bin(), "app-server"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, bufsize=1,
+        )
+    except OSError as error:
+        raise PeerError(f"无法启动 codex app-server：{error}")
+    lines = queue.Queue()
+
+    def _reader():
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        except Exception:
+            pass
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=_reader, daemon=True).start()
+    deadline = time.time() + max(1, timeout)
+    next_id = 0
+
+    def _send(obj):
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+
+    def _wait(req_id):
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise PeerError("codex app-server 响应超时")
+            try:
+                line = lines.get(timeout=remaining)
+            except queue.Empty:
+                raise PeerError("codex app-server 响应超时")
+            if line is None:
+                raise PeerError("codex app-server 提前退出")
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if message.get("id") != req_id:
+                continue
+            if message.get("error"):
+                err = message["error"]
+                detail = err.get("message") if isinstance(err, dict) else str(err)
+                raise PeerError(f"codex app-server 报错：{detail}")
+            return message.get("result") or {}
+
+    try:
+        next_id += 1
+        _send({"jsonrpc": "2.0", "id": next_id, "method": "initialize",
+               "params": {"clientInfo": {"name": "awf-peer", "version": VERSION}}})
+        _wait(next_id)
+        _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        results = []
+        for method, params in calls:
+            next_id += 1
+            _send({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params})
+            results.append(_wait(next_id))
+        return results
+    finally:
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def codex_rename_thread(session_id: str, title: str) -> None:
+    try:
+        codex_app_server_calls([("thread/name/set", {"threadId": session_id, "name": title})])
+    except PeerError as error:
+        raise PeerError(f"设置 Codex 会话标题失败：{error}")
+
+
+def codex_create_session(project: str, title: str) -> str:
+    try:
+        results = codex_app_server_calls([("thread/start", {"cwd": project})])
+    except PeerError as error:
+        raise PeerError(f"新建 Codex 会话失败：{error}")
+    result = results[0] if isinstance(results[0], dict) else {}
+    thread = result.get("thread") if isinstance(result.get("thread"), dict) else {}
+    session_id = str(thread.get("id") or "")
+    if not session_id:
+        raise PeerError("codex thread/start 未返回 thread id：%r" % (result,))
+    codex_rename_thread(session_id, title)
+    return session_id
+
+
+def codex_archive_session(session_id: str) -> None:
+    try:
+        proc = subprocess.run(
+            [codex_bin(), "archive", session_id], capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise PeerError(f"归档 Codex 会话失败：{error}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise PeerError(f"归档 Codex 会话失败（{proc.returncode}）：{short_text(detail, 200)}")
+
+
 def codex_list(project: str, limit: int) -> list:
+    thread_rows = codex_thread_rows()
     sessions = []
     for path in codex_rollouts():
         meta = codex_meta(path)
@@ -1921,10 +2437,11 @@ def codex_list(project: str, limit: int) -> list:
         sid = str(meta.get("session_id") or meta.get("id") or "")
         if not sid:
             continue
+        named = str((thread_rows.get(sid) or {}).get("name") or "")
         sessions.append({
             "client": "codex",
             "session_id": sid,
-            "title": codex_title(path, sid),
+            "title": named or codex_title(path, sid),
             "status": codex_status(path),
             "updated_at": int(path.stat().st_mtime * 1000),
             "directory": cwd,
@@ -1933,7 +2450,14 @@ def codex_list(project: str, limit: int) -> list:
         if len(sessions) >= limit:
             break
     sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
-    return sessions[:limit]
+    sessions = sessions[:limit]
+    settings = context_settings()
+    for item in sessions:
+        pressure = codex_context_pressure(Path(item["_path"]))
+        if pressure is not None:
+            item["context"] = context_state(pressure, settings)
+            item["ctx_percent"] = item["context"].get("percent")
+    return sessions
 
 
 def codex_session_path(session_id: str) -> Path:
@@ -2000,6 +2524,8 @@ def codex_send(task: dict, message: str) -> None:
     project = task["project"]
     sid = task["session_id"]
     path = codex_session_path(sid)
+    if task.get("title"):
+        codex_rename_thread(sid, str(task["title"]))
     baseline_msgs = codex_messages_from_path(path, 20)
     assistant_vals = [m["text"] for m in baseline_msgs if m.get("role") == "assistant"]
     baseline = assistant_vals[-1] if assistant_vals else ""
@@ -2056,6 +2582,18 @@ def codex_finalize(task: dict) -> None:
 # 统一任务操作
 # ---------------------------------------------------------------------------
 
+def send_task(client: str, task: dict, message: str) -> None:
+    """按客户端调用对应的发送适配器（dispatch 与超限重试共用）。"""
+    if client == "opencode":
+        opencode_send(task, message)
+    elif client == "codex":
+        codex_send(task, message)
+    elif client == "dsh":
+        dsh_send(task, message)
+    else:
+        raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
+
+
 def dispatch(client: str, session_id: str, project: str, message: str,
              title: Optional[str] = None) -> dict:
     if client not in CLIENTS:
@@ -2104,27 +2642,33 @@ def retry_pool_overflow(task: dict) -> str:
     """池任务上下文超限：归档旧会话 → 新建 [awf] 会话 → 改名 → 重发（只做一次）。"""
     project = str(task.get("project") or "")
     old_sid = str(task.get("session_id") or "")
+    client = str(task.get("client") or "dsh")
     pool = task.get("pool") if isinstance(task.get("pool"), dict) else {}
     title = str(task.get("title") or pool.get("title") or "")
     message = str(task.get("message") or "")
     if not (project and old_sid and message):
         raise PeerError("上下文超限重试缺少项目/会话/任务内容")
     with pool_lock(project):
-        api, _rows = dsh_connect()
-        pool_archive_session(api, old_sid)
+        pool_archive_for(client, project, old_sid)
         remove_pool_claim(old_sid)
-        snapshot = dsh_pool_snapshot(api, project)
-        new_sid = pool_create_session(api, project, snapshot, title)
+        snapshot = pool_snapshot_for(client, project)
+        new_sid = pool_create_for(client, project, snapshot, title)
         task["session_id"] = new_sid
         if title:
             task["title"] = title
         task["overflow_retry"] = {"from": old_sid, "to": new_sid, "at": now_ms()}
         task.pop("error", None)
         task["status"] = "starting"
-        dsh_send(task, message)
+        send_task(client, task, message)
         record_pool_claim(new_sid, task["task_id"], str(pool.get("sender") or ""), title)
         save_task(task)
         return new_sid
+
+
+def task_context_overflow(task: dict) -> bool:
+    """非 DSH 客户端：从错误文本判断本轮是否上下文超限。"""
+    text = str(task.get("error") or "").lower()
+    return any(marker in text for marker in CONTEXT_OVERFLOW_MARKERS)
 
 
 def _wait_task_inner(task: dict, timeout: int) -> tuple:
@@ -2161,6 +2705,18 @@ def _wait_task_inner(task: dict, timeout: int) -> tuple:
         if task.get("status") == "done":
             return "done", task.get("result") or ""
         if task.get("status") == "error":
+            if (isinstance(task.get("pool"), dict) and not task.get("overflow_retry")
+                    and task_context_overflow(task)):
+                try:
+                    retry_pool_overflow(task)
+                except PeerError as error:
+                    detail = "上下文超限自动归档重建失败：%s" % error
+                    task["status"] = "error"
+                    task["error"] = detail
+                    save_task(task)
+                    return "error", detail
+                deadline = time.time() + max(0, timeout)
+                continue
             return "error", task.get("error") or "执行失败"
         if time.time() >= deadline:
             task["status"] = "timeout" if task.get("status") == "running" else task.get("status") or "timeout"
@@ -2382,10 +2938,10 @@ def cmd_watch(args) -> int:
 
 
 def cmd_pool(args) -> int:
-    """查看项目级 [awf] 会话复用池：idle / running / claimed / 未归组。"""
+    """查看项目级 [awf] 会话复用池：idle / running / claimed / archived / 未归组。"""
     project = normalize_project(args.project)
-    api, _ = dsh_connect()
-    snapshot = dsh_pool_snapshot(api, project)
+    client = getattr(args, "client", "dsh") or "dsh"
+    snapshot = pool_snapshot_for(client, project)
     if args.json:
         print(json.dumps(snapshot, ensure_ascii=False, indent=2))
     else:
@@ -2407,7 +2963,7 @@ def cmd_send(args) -> int:
     elif args.pool:
         parts = ([args.target] if args.target else []) + list(args.message or [])
         message = " ".join(parts).strip()
-        client, session_id = "dsh", ""
+        client, session_id = args.client, ""
     else:
         if not args.target:
             raise PeerError("缺少目标：传 <client>:<session_id>，用 --worker <name> 按 Worker 自动选，或用 --pool 复用项目 [awf] 会话")
@@ -2439,44 +2995,35 @@ def cmd_send(args) -> int:
         chosen = None
         while True:
             with pool_lock(project):
-                api, _ = dsh_connect()
-                snapshot = dsh_pool_snapshot(api, project, message)
-                trimmed = pool_trim_over_limit(api, project, snapshot, settings)
+                snapshot = pool_snapshot_for(client, project, message)
+                trimmed = pool_trim_over_limit(client, project, snapshot, settings)
                 if trimmed:
                     archived_ids.extend(trimmed)
-                    snapshot = dsh_pool_snapshot(api, project, message)
+                    snapshot = pool_snapshot_for(client, project, message)
                 # 有健康 idle 时不会归档 reclaim 的 idle：只有没选到可选 idle 时才回收它们
                 chosen, reclaim = pool_pick_idle(snapshot)
                 reclaimed = False
                 if chosen is None and reclaim:
                     for entry in reclaim:
-                        pool_archive_session(api, entry["session_id"])
+                        pool_archive_for(client, project, entry["session_id"])
                         archived_ids.append(str(entry.get("session_id") or ""))
                     reclaimed = True
-                    snapshot = dsh_pool_snapshot(api, project, message)
+                    snapshot = pool_snapshot_for(client, project, message)
                     chosen, _ = pool_pick_idle(snapshot)
                 # 池未满（未归档 [awf] 总数 < 上限 5）：全忙/无空闲也可新建 [awf] 会话；满 5 才等待
                 if chosen is None and int(snapshot.get("pool_total") or 0) < int(settings["pool_limit"]):
-                    new_session_id = pool_create_session(api, project, snapshot, pool_title)
-                    snapshot = dsh_pool_snapshot(api, project, message)
+                    new_session_id = pool_create_for(client, project, snapshot, pool_title)
+                    snapshot = pool_snapshot_for(client, project, message)
                     chosen = {"session_id": new_session_id, "title": pool_title, "created": True, "context": {}}
                 if chosen is not None:
                     session_id = str(chosen["session_id"])
-                    client = "dsh"
                     task = dispatch(client, session_id, project, message, pool_title)
                     claim_mode = "running"
-                    try:
-                        fresh_rows = api.sessions()
-                        running_now = any(
-                            isinstance(row, dict) and str(row.get("sessionId")) == session_id and row.get("running")
-                            for row in fresh_rows
-                        )
-                    except PeerError:
-                        running_now = False
+                    running_now = pool_running_now(client, project, session_id)
                     if running_now:
                         remove_pool_claim(session_id)
                     else:
-                        # DSH 的 running 还没来得及翻转：本地 claim 兜底，防止下一次选池重复占用
+                        # 客户端的 running 还没来得及翻转：本地 claim 兜底，防止下一次选池重复占用
                         record_pool_claim(session_id, task["task_id"], pool_sender, pool_title)
                         claim_mode = "local"
                     task["pool"] = {
@@ -2640,13 +3187,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pool = sub.add_parser("pool", help="查看项目级 [awf] 会话复用池（idle / running / 未归组）")
     p_pool.add_argument("--project", help="项目目录（默认当前目录/git 根）")
+    p_pool.add_argument("--client", choices=CLIENTS, default="dsh",
+                        help="查看哪个客户端的复用池（默认 dsh）")
     p_pool.add_argument("--json", action="store_true")
     p_pool.set_defaults(func=cmd_pool)
 
     p_send = sub.add_parser("send", help="向已有会话或 Worker 派发任务（默认异步，--wait 同步取结果）")
     p_send.add_argument("target", nargs="?", help="<client>:<session_id>；用 --worker / --pool 时省略")
     p_send.add_argument("--worker", help="按会话标题/session id 匹配 Worker，并按客户端优先级选择空闲会话")
-    p_send.add_argument("--pool", action="store_true", help="复用项目级 [awf] 空闲会话（cwd=项目、标题 [awf] 开头、已在项目 DSH 工作区）")
+    p_send.add_argument("--pool", action="store_true", help="复用项目级 [awf] 空闲会话（cwd=项目、标题 [awf] 开头；客户端由 --client 指定）")
+    p_send.add_argument("--client", choices=CLIENTS, default="dsh", help="--pool 操作的客户端池（默认 dsh）")
     p_send.add_argument("--pool-wait", type=int, default=None, help="--pool 无空闲会话时等待空闲的秒数（默认 300；--wait 时默认取 --timeout；0=不等待）")
     p_send.add_argument("--sender", help="--pool 改名用的派发者（默认：票据「派发者：」行，否则当前目录名）")
     p_send.add_argument("message", nargs="*", help="任务内容；传 - 从 stdin 读取")
@@ -2655,7 +3205,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--timeout", type=int, default=600, help="--wait 超时秒数（默认 600）")
     p_send.add_argument("--reply-to", help="完成后回传到 <client>:<session_id>（默认自动识别当前会话）")
     p_send.add_argument("--no-reply", action="store_true", help="不回传结果到发起会话")
-    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode；Codex 无标题能力会明确报错）")
+    p_send.add_argument("--title", help="复用会话时更新标题（DSH / OpenCode / Codex）")
     p_send.add_argument("--json", action="store_true")
     p_send.set_defaults(func=cmd_send)
 
