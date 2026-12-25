@@ -1678,7 +1678,8 @@ test('awf-peer: pool 分类（idle/running/ungrouped/skipped-self），send --po
     assert.equal(task.pool.previous_title, '[awf] [im] [任务票据：kit 锚点迁移]')
     assert.equal(fixture.dshState.renames.length, 1)
     assert.deepEqual(fixture.dshState.renames[0], { sessionId: 'session-awf-idle', title: '[awf] [tester] [做个小任务]' })
-    assert.deepEqual(fixture.dshState.pool.prompts[0], { sessionId: 'session-awf-idle', text: '做个小任务' })
+    assert.equal(fixture.dshState.pool.prompts[0].sessionId, 'session-awf-idle')
+    assert.match(fixture.dshState.pool.prompts[0].text, /^做个小任务/)  // DEV-264: 尾部附治理提示 footer
     assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-idle').running, true)
     // 只命中 idle 会话：running / ungrouped / 非 [awf] / 别的项目 都不能收到 prompt 或被改名
     assert.equal(fixture.dshState.pool.sessions.find((s) => s.sessionId === 'session-awf-busy').title, '[awf] [uxrsample] [DEV-242 行拖动]')
@@ -2806,6 +2807,134 @@ test('awf-peer: DSH 超时后 status 主动探测发现完成并补发（lsof �
     assert.equal(callbacks.length, 2, JSON.stringify(callbacks))
     assert.match(callbacks[0].data.text, /超时/)
     assert.match(callbacks[1].data.text, /完成/)
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('awf-peer: 消息治理 cancel / supersede / TTL 过期 + 结构化回执解析与锚点', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'awf-peer-gov-'))
+  const env = { ...process.env, AWF_PEER_HOME: home }
+  const now = Date.now()
+  mkdirSync(join(home, 'tasks'), { recursive: true })
+  const mk = (task) => writeFileSync(join(home, 'tasks', task.task_id + '.json'), JSON.stringify({
+    client: 'dsh', session_id: 'ses', project: '/tmp/proj', message: 'do', status: 'running',
+    created_at: now, updated_at: now, result: null, error: null, ...task,
+  }))
+  try {
+    mk({ task_id: 'p-cancel', ticket: 'DEV-900' })
+    const cancelled = await runPeer(['cancel', 'p-cancel', '--reason', '作废'], env, home)
+    assert.equal(cancelled.code, 0, cancelled.stderr)
+    const cBody = JSON.parse((await runPeer(['status', 'p-cancel', '--json'], env, home)).stdout)
+    assert.equal(cBody.status, 'cancelled')
+    assert.match(cBody.governance_detail, /已取消.*作废/)
+    const started = Date.now()
+    const waited = await runPeer(['wait', 'p-cancel', '--timeout', '10', '--json'], env, home)
+    assert.equal(waited.code, 1)
+    assert.ok(Date.now() - started < 5000, '取消后 wait 不应等满超时')
+    assert.equal(JSON.parse(waited.stdout).status, 'cancelled')
+
+    mk({ task_id: 'p-old' })
+    mk({ task_id: 'p-new', status: 'done', result: 'new done' })
+    const sup = await runPeer(['supersede', 'p-old', '--by', 'p-new'], env, home)
+    assert.equal(sup.code, 0, sup.stderr)
+    const oBody = JSON.parse((await runPeer(['status', 'p-old', '--json'], env, home)).stdout)
+    assert.equal(oBody.status, 'superseded')
+    assert.match(oBody.governance_detail, /p-new/)
+    const nBody = JSON.parse((await runPeer(['status', 'p-new', '--json'], env, home)).stdout)
+    assert.deepEqual(nBody.supersedes, ['p-old'])
+
+    mk({ task_id: 'p-ttl', expires_at: now - 1000 })
+    const tBody = JSON.parse((await runPeer(['status', 'p-ttl', '--json'], env, home)).stdout)
+    assert.equal(tBody.status, 'expired')
+
+    const receipt = {
+      receipt_version: 1, target_task_id: 'DEV-264', branch: 'feat/DEV-264-x', worktree: '/tmp/wt',
+      commit: 'abc1234', verification: [{ command: 'bash test/smoke.sh', exit_code: 0, output: 'all pass' }],
+      unverified: ['无'], capability_boundary: ['无'],
+    }
+    mk({ task_id: 'p-receipt', status: 'done', result: '完成\n```json\n' + JSON.stringify(receipt) + '\n```\n' })
+    const anchor = join(home, 'anchor.md')
+    writeFileSync(anchor, '# 锚点\n')
+    const rec = await runPeer(['receipt', 'p-receipt', '--anchor', anchor, '--json'], env, home)
+    assert.equal(rec.code, 0, rec.stderr)
+    const recBody = JSON.parse(rec.stdout)
+    assert.equal(recBody.commit, 'abc1234')
+    assert.deepEqual(recBody.missing, [])
+    const anchorText = readFileSync(anchor, 'utf8')
+    assert.match(anchorText, /awf:receipt:start task=p-receipt/)
+    assert.match(anchorText, /目标项目任务 ID \| DEV-264/)
+    assert.match(anchorText, /abc1234/)
+    await runPeer(['receipt', 'p-receipt', '--anchor', anchor], env, home)
+    assert.equal((readFileSync(anchor, 'utf8').match(/awf:receipt:start/g) || []).length, 1)
+
+    const templ = JSON.parse((await runPeer(['receipt', '--template'], env, home)).stdout)
+    assert.ok('target_task_id' in templ && 'verification' in templ && 'capability_boundary' in templ)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('awf-peer: 派发治理 footer / --ticket 去重 / --append 合并 / --supersede', async () => {
+  const fixture = await makeFixture()
+  seedDshWorkspace(fixture)
+  try {
+    const first = await runPeer(
+      ['send', 'dsh:session-dsh-1', 'first part', '--project', fixture.project, '--ticket', 'DEV-900',
+        '--ttl', '10m', '--no-reply', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(first.code, 0, first.stderr)
+    const taskA = JSON.parse(first.stdout)
+    assert.equal(taskA.ticket, 'DEV-900')
+    assert.equal(taskA.ttl_seconds, 600)
+    assert.equal(taskA.message, 'first part')
+    assert.ok(taskA.expires, '应展示 expires')
+    const promptA = fixture.dshState.prompts[fixture.dshState.prompts.length - 1].text
+    assert.match(promptA, /\[awf-peer 派发消息治理\]/)
+    assert.match(promptA, /ticket=DEV-900/)
+    assert.match(promptA, /awf-peer status <task_id> --json/)
+
+    const dup = await runPeer(
+      ['send', 'dsh:session-dsh-1', 'again', '--project', fixture.project, '--ticket', 'DEV-900', '--no-reply', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(dup.code, 1)
+    assert.match(dup.stderr, /已有在途任务/)
+
+    const appended = await runPeer(
+      ['send', '--append', '--ticket', 'DEV-900', 'second part', '--project', fixture.project, '--no-reply', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(appended.code, 0, appended.stderr)
+    const taskB = JSON.parse(appended.stdout)
+    assert.deepEqual(taskB.supersedes, [taskA.task_id])
+    assert.match(taskB.message, /first part/)
+    assert.match(taskB.message, /second part/)
+    assert.match(taskB.message, /旧消息已标 superseded/)
+    const aBody = JSON.parse((await runPeer(['status', taskA.task_id, '--json'], fixture.env, fixture.project)).stdout)
+    assert.equal(aBody.status, 'superseded')
+    const waited = await runPeer(['wait', taskB.task_id, '--timeout', '30', '--json'], fixture.env, fixture.project)
+    assert.equal(waited.code, 0, waited.stderr)
+    const done = JSON.parse(waited.stdout)
+    assert.match(done.result, /dsh reply: first part/)
+
+    const oldSend = await runPeer(
+      ['send', 'dsh:session-dsh-1', 'old job', '--project', fixture.project, '--no-reply', '--json'],
+      fixture.env, fixture.project,
+    )
+    const oldTask = JSON.parse(oldSend.stdout)
+    const superseding = await runPeer(
+      ['send', 'dsh:session-dsh-1', 'new job', '--project', fixture.project, '--supersede', oldTask.task_id,
+        '--no-reply', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(superseding.code, 0, superseding.stderr)
+    const newTask = JSON.parse(superseding.stdout)
+    assert.deepEqual(newTask.supersedes, [oldTask.task_id])
+    const oldBody = JSON.parse((await runPeer(['status', oldTask.task_id, '--json'], fixture.env, fixture.project)).stdout)
+    assert.equal(oldBody.status, 'superseded')
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

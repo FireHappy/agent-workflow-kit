@@ -1640,5 +1640,157 @@ else
   ok "DEV-262 未检测到 git，跳过 task-id 行为测试"
 fi
 
+# 38. DEV-264：评审冻结基线 / merge 串行化 / awf overview
+if command -v git >/dev/null 2>&1; then
+  M264="$TMP/dev264proj"
+  M264_WT="$TMP/dev264proj-wt"
+  M264_WT2="$TMP/dev264proj-wt2"
+  "$SKILLS_BIN" init "$M264" --name "DEV-264 merge" --no-register >/dev/null 2>&1
+  git -C "$M264" init -q >/dev/null 2>&1
+  cat > "$M264/agent-workflow/tasks/dev/current/DEV-601.md" <<'EOF'
+## [DEV-601] 评审冻结测试
+
+| 字段 | 内容 |
+|------|------|
+| 优先级 | P1 |
+| 状态 | review |
+| Owner | t9 |
+
+### 目标
+x
+
+### 下一步
+x
+
+### Verification
+- 2026-01-01 00:00 · PASS · exit=0 · 命令：true
+  - 摘要：（DEV-264 用例桩：review 状态需有通过的校验记录）
+EOF
+  ( cd "$M264" && "$SKILLS_BIN" status >/dev/null )
+  git -C "$M264" add -A >/dev/null 2>&1
+  git -C "$M264" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+    commit -qm init >/dev/null 2>&1
+  m264_check="$( cd "$M264" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m264_check" | grep -q '未记录评审基线' \
+    && ok "DEV-264 review 缺评审基线被 check 拦截" \
+    || bad "DEV-264 review 缺评审基线未被 check 拦截"
+  if ( cd "$M264" && "$SKILLS_BIN" review-baseline DEV-601 >/dev/null 2>&1 ) \
+     && grep -qE '\| 评审基线 \| [0-9a-f]{7,40} \|' "$M264/agent-workflow/tasks/dev/current/DEV-601.md"; then
+    ok "DEV-264 awf review-baseline 记录 评审基线 SHA"
+  else
+    bad "DEV-264 awf review-baseline 未记录 评审基线 SHA"
+  fi
+  m264_check="$( cd "$M264" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m264_check" | grep -q '工作区有未提交改动' \
+    && ok "DEV-264 review 基线后未 commit 被 check 拦截" \
+    || bad "DEV-264 review 基线后未 commit 未被 check 拦截"
+  git -C "$M264" add -A >/dev/null 2>&1
+  git -C "$M264" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+    commit -qm "review baseline" >/dev/null 2>&1
+  m264_check="$( cd "$M264" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m264_check" | grep -q '工作区干净，基线后仅账本改动' \
+    && ok "DEV-264 review 基线 commit 后 check 通过" \
+    || bad "DEV-264 review 基线 commit 后 check 未通过"
+  printf '\n' >> "$M264/AGENTS.md"
+  m264_check="$( cd "$M264" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m264_check" | grep -q '工作区有未提交改动' \
+    && ok "DEV-264 review 工作区脏时 check 拦截" \
+    || bad "DEV-264 review 工作区脏时 check 未拦截"
+  git -C "$M264" checkout -- AGENTS.md
+  printf '\n' >> "$M264/AGENTS.md"
+  git -C "$M264" add -A >/dev/null 2>&1
+  git -C "$M264" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+    commit -qm "post-baseline code change" >/dev/null 2>&1
+  m264_check="$( cd "$M264" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m264_check" | grep -q '之后还有非账本改动' \
+    && ok "DEV-264 review 基线后非账本改动被 check 拦截" \
+    || bad "DEV-264 review 基线后非账本改动未被 check 拦截"
+  git -C "$M264" reset --hard HEAD~1 >/dev/null 2>&1
+
+  if git -C "$M264" worktree add "$M264_WT" -b feat/DEV-601-x >/dev/null 2>&1; then
+    ( cd "$M264_WT" && printf 'feature\n' > feat.txt && git add -A \
+        && git -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+             commit -qm feat >/dev/null 2>&1 )
+    M264_FSHA="$( git -C "$M264_WT" rev-parse HEAD )"
+    if ( cd "$M264" && "$SKILLS_BIN" merge-lock acquire --ttl 60 --task DEV-601 >/dev/null 2>&1 ); then
+      ok "DEV-264 awf merge-lock acquire 成功"
+    else
+      bad "DEV-264 awf merge-lock acquire 失败"
+    fi
+    if ( cd "$M264" && "$SKILLS_BIN" merge-lock acquire --ttl 60 >/dev/null 2>&1 ); then
+      bad "DEV-264 锁被占用时第二次 acquire 仍成功"
+    else
+      ok "DEV-264 lock 互斥：第二次 acquire 被拒"
+    fi
+    ( cd "$M264" && "$SKILLS_BIN" merge-lock release >/dev/null 2>&1 ) || true
+    if ( cd "$M264" && "$SKILLS_BIN" merge-lock status --json ) | grep -q '"locked":false'; then
+      ok "DEV-264 awf merge-lock release 后解锁"
+    else
+      bad "DEV-264 awf merge-lock release 后未解锁"
+    fi
+    M264_MOUT="$( cd "$M264" && "$SKILLS_BIN" merge feat/DEV-601-x --task DEV-601 --gate "true" --json 2>&1 || true )"
+    if printf '%s' "$M264_MOUT" | grep -q '"ok":true'; then
+      ok "DEV-264 awf merge 串行合入返回 ok:true"
+    else
+      bad "DEV-264 awf merge 串行合入失败：$M264_MOUT"
+    fi
+    if git -C "$M264" merge-base --is-ancestor "$M264_FSHA" HEAD; then
+      ok "DEV-264 awf merge 后 feature commit 进入主分支"
+    else
+      bad "DEV-264 awf merge 后 feature commit 未进入主分支"
+    fi
+    [ ! -d "$M264_WT" ] && ok "DEV-264 awf merge 后清理 worktree" || bad "DEV-264 awf merge 后未清理 worktree"
+    if git -C "$M264" show-ref --verify --quiet refs/heads/feat/DEV-601-x; then
+      bad "DEV-264 awf merge 后未清理任务分支"
+    else
+      ok "DEV-264 awf merge 后清理任务分支"
+    fi
+    printf '%s' "$M264_MOUT" | grep -q '"cleaned":true' \
+      && ok "DEV-264 awf merge --json 报告 cleaned:true" \
+      || bad "DEV-264 awf merge --json 未报告 cleaned:true"
+
+    # gate 失败：主分支 HEAD 回滚不变，worktree/分支保留
+    if git -C "$M264" worktree add "$M264_WT2" -b feat/DEV-601-gatefail >/dev/null 2>&1; then
+      ( cd "$M264_WT2" && printf 'gatefail\n' > gatefail.txt && git add -A \
+          && git -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false \
+               commit -qm gatefail >/dev/null 2>&1 )
+      M264_PRE="$( git -C "$M264" rev-parse HEAD )"
+      if ( cd "$M264" && "$SKILLS_BIN" merge feat/DEV-601-gatefail --gate "false" --json >/dev/null 2>&1 ); then
+        bad "DEV-264 awf merge gate 失败时仍退出 0"
+      else
+        ok "DEV-264 awf merge gate 失败时非零退出"
+      fi
+      if [ "$( git -C "$M264" rev-parse HEAD )" = "$M264_PRE" ]; then
+        ok "DEV-264 awf merge gate 失败后主分支 HEAD 回滚"
+      else
+        bad "DEV-264 awf merge gate 失败后主分支 HEAD 未回滚"
+      fi
+      [ -d "$M264_WT2" ] && ok "DEV-264 awf merge gate 失败保留 worktree" || bad "DEV-264 awf merge gate 失败误删 worktree"
+      git -C "$M264" worktree remove --force "$M264_WT2" >/dev/null 2>&1 || true
+      git -C "$M264" branch -D feat/DEV-601-gatefail >/dev/null 2>&1 || true
+    else
+      bad "DEV-264 无法创建 gate 失败测试的 worktree"
+    fi
+  else
+    bad "DEV-264 无法创建 merge 测试的 git worktree"
+  fi
+
+  if ( cd "$M264" && "$SKILLS_BIN" overview --no-peer ) | grep -q 'DEV-601'; then
+    ok "DEV-264 awf overview 文本面板列出任务"
+  else
+    bad "DEV-264 awf overview 文本面板未列出任务"
+  fi
+  if ( cd "$M264" && "$SKILLS_BIN" overview --json --no-peer ) | grep -q '"tasks"'; then
+    ok "DEV-264 awf overview --json 输出 tasks 结构"
+  else
+    bad "DEV-264 awf overview --json 缺 tasks 结构"
+  fi
+  ( cd "$M264" && "$SKILLS_BIN" overview --json --no-peer ) | grep -q '"worktrees"' \
+    && ok "DEV-264 awf overview --json 含 worktrees 区块" \
+    || bad "DEV-264 awf overview --json 缺 worktrees 区块"
+else
+  ok "DEV-264 未检测到 git，跳过 review/merge/overview 测试"
+fi
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
