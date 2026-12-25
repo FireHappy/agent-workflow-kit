@@ -8,14 +8,12 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
-| dev | DEV-266 | P1 | review | lead | awf-peer 等待超时语义修复（agent-manager DEV-016） |
+| dev | DEV-266 | P1 | active | lead | awf-peer 等待超时语义修复（agent-manager DEV-016） |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板
 
-| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
-|--------|--------|--------|------|-------|------|
-| dev | DEV-266 | P1 | review | lead | awf-peer 等待超时语义修复（agent-manager DEV-016） |
+（无）
 
 ## 待处理
 
@@ -34,5 +32,4 @@
 | dev | DEV-262 | P1 | 并行 worktree 下任务号原子分配 + 重号校验门禁 | 2026-12-26 |
 | dev | DEV-263 | P1 | Worker 角色属性框架（Manager / Worker / Trigger Worker） | 2026-12-26 |
 
-*最后更新：2026-12-26 07:04*
 <!-- awf:status:end -->
