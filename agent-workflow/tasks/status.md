@@ -8,14 +8,11 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
-| dev | DEV-264 | P1 | review | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板
 
-| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
-|--------|--------|--------|------|-------|------|
-| dev | DEV-264 | P1 | review | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
+（无）
 
 ## 待处理
 
@@ -32,7 +29,7 @@
 | dev | DEV-260 | P1 | Claude Code 作为 awf-peer 会话客户端与 [awf] 池适配（agent-manager DEV-010） | 2026-12-26 |
 | dev | DEV-261 | P1 | awf-peer 长任务 timeout 后完成回传丢失（agent-manager DEV-011） | 2026-12-26 |
 | dev | DEV-262 | P1 | 并行 worktree 下任务号原子分配 + 重号校验门禁 | 2026-12-26 |
-| dev | DEV-251 | P1 | 骨架 1.6.1 版本号收口（agent-manager DEV-003 派发） | 2026-12-25 |
+| dev | DEV-264 | P1 | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） | 2026-12-26 |
 
-*最后更新：2026-12-26 06:15*
+*最后更新：2026-12-26 06:19*
 <!-- awf:status:end -->

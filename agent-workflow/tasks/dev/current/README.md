@@ -4,4 +4,3 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
-| DEV-264 | P1 | review | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
