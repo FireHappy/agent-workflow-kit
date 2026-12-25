@@ -201,13 +201,14 @@ awf review-baseline <ID>   # 要求工作区干净；写任务字段「评审基
 
 | 角色 | 职责 | 禁止 |
 |---|---|---|
-| **Manager**（`manager`） | 分析需求 / 拆分 / 归属判断 / 派发 / 协调冲突阻塞 / 跟踪验收汇报（**唯一**可协调、改派、改优先级） | 不做具体开发（自执行需审批） |
-| **Worker**（`worker`） | 只接单开发、验证、按回执格式反馈结果 | 不派活、不协调其他 Worker、不自改范围 / 优先级 |
-| **Trigger Worker**（`trigger`） | 监听 cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等触发源，校验 / 去重 / 幂等 / 防抖 / 限流，向 Manager 提交标准任务提案，维护触发配置与日志 | 不做开发、不直接派活、不改优先级 / 范围 |
+| **Manager**（`manager`） | 分析需求 / 拆分 / 归属判断 / 派发 / **接收升级事项**并协调冲突阻塞 / 跟踪验收汇报（**唯一**跨项目派发、改派、改优先级、拍板） | 不做具体开发（自执行需审批）；不接非升级的日常进展 / 普通协调 |
+| **Worker**（`worker`） | 只接单开发、验证、按回执格式反馈结果；同项目内实现 / 测试 / 文档 / 修复自决，任务号 / 合并 / rebase / 文件范围冲突走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通 | 不跨项目派活、不改范围 / 优先级、不绕过 Manager 拍板；升级门槛外不回报 Manager |
+| **Trigger Worker**（`trigger`） | 监听 cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等触发源，校验 / 去重 / 幂等 / 防抖 / 限流，按触发源 / 目标项目 / 优先级聚合 digest 后向 Manager 提交标准任务提案，维护触发配置与日志；仅 `risk: low` 且命中 Manager 预配置路由规则可自动开低风险任务票 | 不做开发、不直接派活、不改优先级 / 范围；不确定 / 高风险 / 跨项目 / 需老板拍板才升级 Manager |
 
-- **Worker 遇阻**（需求不清 / 依赖冲突 / 权限 / 方案取舍）→ 标准 **`[阻塞]` 报告**回报 Manager（`references/blocked-report.template.md` + `.schema.json`），由 Manager 协调；不自行找其他 Worker 协调、不自改范围 / 优先级。
-- **Trigger 提案**：来源与原始内容、时间、触发 ID、去重键、建议目标项目 / 验收 / 优先级、期望响应时限 → `references/trigger-proposal.schema.json`；建议仅为建议，由 Manager 决策。
-- **流转**：触发源 → Trigger 提案 → Manager 决策派发 → Worker 开发验证 → 回执 / `[阻塞]` 报告 → Manager 协调验收。
+- **协调分级（role-protocol §2.1）**：Manager 不是所有问题的默认协调者。同项目冲突先走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通；**仅**需求不清 / 范围 / 优先级 / 验收需拍板、跨项目冲突、外部资源 / 权限阻塞、方案取舍需业务决策、违背流程 / 风险、项目内已无法解决 → 升级 Manager。
+- **Worker 遇阻 / 升级** → 标准 **`[阻塞]` 报告**（问题 / 已尝试 / 候选方案 / 需谁决策，`references/blocked-report.template.md` + `.schema.json`）回报 Manager；普通进展 / 回执不刷 Manager。
+- **Trigger 提案**：来源与原始内容、时间、触发 ID、去重键、建议目标项目 / 验收 / 优先级、期望响应时限 → `references/trigger-proposal.schema.json`；按触发源 / 目标项目 / 优先级聚合 digest（`aggregation`），`risk` / `auto_route` 仅在 low 且命中 Manager 预配置规则时可自动开低风险任务票；建议仅为建议，由 Manager 决策。
+- **流转**：触发源 → Trigger digest 提案 → Manager 决策派发 → Worker 开发验证（同项目冲突走项目级 lead 等）→ 回执 / 升级门槛 `[阻塞]` → Manager 协调验收。
 - **派发门禁**：`awf-peer send` 按发起方 cwd 项目的 `worker_role` 校验；非 manager 拒绝派发。Worker / Trigger 回报 Manager 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`；`awf-peer role --json` 查角色。
 
 ---

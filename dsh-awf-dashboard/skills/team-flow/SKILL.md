@@ -52,8 +52,9 @@ metrics: trigger_rate, decomposition_success_rate, coordination_overhead, team_r
 角色由项目 `agent-workflow/project.yaml` 的 `worker_role` 决定（`manager|worker|trigger`，未填 = worker），完整协议与模板见 `agent-workflow-scaffold/references/role-protocol.md`。
 
 - **队长**（team-flow 内）只能在**当前已授权任务范围**内做拆解、复核与收尾，**不等同于 `manager` 角色**；跨项目派发、改派、改优先级只由 Manager（`worker_role: manager`）。
-- **Worker**：只接单开发、验证、回报；不派活、不协调其他 Worker、不自改范围 / 优先级。遇需求不清 / 依赖冲突 / 权限 / 方案取舍 → 标准 **`[阻塞]` 报告**回报 Manager（`references/blocked-report.template.md`），不自行拍板。
-- **Trigger Worker**：监听触发源 → 校验 / 去重 / 防抖 / 限流 → 只向 Manager 提交标准化**任务提案**（`references/trigger-proposal.schema.json`）；不做开发、不直接派活、不改优先级 / 范围；提案里的目标项目 / 验收 / 优先级**仅为建议**。
+- **协调分级（role-protocol §2.1）**：Manager 不是所有问题的默认协调者。Worker 自决技术实现 / 测试 / 文档 / 修复；同项目任务号 / 合并 / rebase / 文件范围冲突先走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通，不默认上报 Manager。仅需求不清 / 范围 / 优先级 / 验收需拍板、跨项目、外部资源 / 权限、业务取舍、违规风险、项目内无解 → 标准 **`[阻塞]` 报告**（问题 / 已尝试 / 候选方案 / 需谁决策）回报 Manager（`references/blocked-report.template.md`）。
+- **Worker**：只接单开发、验证、回报；不跨项目派活、不自改范围 / 优先级；升级门槛内按 `[阻塞]` 报告回报 Manager，不自行拍板。
+- **Trigger Worker**：监听触发源 → 校验 / 去重 / 防抖 / 限流 → 按触发源 / 目标项目 / 优先级聚合 digest，只向 Manager 提交标准化**任务提案**（`references/trigger-proposal.schema.json`）；不做开发、不直接派活、不改优先级 / 范围；仅 `risk: low` 且命中 Manager 预配置路由规则可自动开低风险任务票，否则升级 Manager 决策；提案里的目标项目 / 验收 / 优先级**仅为建议**。
 - `awf-peer send` 对非 Manager 发起方默认拒绝；回报 / 提案用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`。团队内成员不做 `awf-peer` 跨项目派发。
 - 开工前用 `awf-peer role --json` 确认本项目 `worker_role`；本项目是 worker 且任务需要跨项目协调 → 回报 Manager，不自行派发。
 
@@ -186,7 +187,7 @@ git diff --check
 6. 禁止 push
 7. 团队终态后归档，不留悬空 attempt
 8. 账本动作只由用户指令触发：**不主动建任务**；「删除」只认用户原话 + 二次确认；暂停 / 取消 / 结案不互相替代，含糊先反问（结案 = 完成归档，取消 = 作废归档并写明原因；完整触发表见 `skills/dev/SKILL.md`「人类授权纪律」）
-9. 角色边界：队长只在当前已授权任务范围内协调；跨项目派发 / 改派 / 改优先级只由 Manager，遇阻按 `[阻塞]` 报告回报 Manager（见 §0.6）
+9. 角色边界：队长只在当前已授权任务范围内协调；同项目任务号 / 合并 / rebase / 文件范围冲突走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通，不默认上报 Manager；仅升级门槛（§0.6 → role-protocol §2.1）才按 `[阻塞]` 报告回报 Manager；跨项目派发 / 改派 / 改优先级只由 Manager
 
 ## 5. 成本与约束
 

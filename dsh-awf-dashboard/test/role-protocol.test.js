@@ -97,8 +97,11 @@ test('DEV-263 Trigger 提案：缺字段 / 非法优先级 / 非法来源 / 空�
 test('DEV-263 阻塞报告：schema 必填 / 模板字段一一对应', () => {
   const schema = readJson('blocked-report.schema.json')
   const template = readText('blocked-report.template.md')
-  for (const heading of ['[阻塞]', '任务：', '类型：', '事实：', '已尝试：', '需要 Manager 协调：', '备选方案：', '影响：', '回报对象：']) {
+  for (const heading of ['[阻塞]', '任务：', '类型：', '问题（事实）：', '已尝试：', '需谁决策：', '候选方案 / 建议：', '影响：', '回报对象：']) {
     assert.ok(template.includes(heading), `模板缺 ${heading}`)
+  }
+  for (const phrase of ['问题、已尝试、候选方案 / 建议、需谁决策', '升级门槛', '项目级 lead', '整合 owner']) {
+    assert.ok(template.includes(phrase), `模板缺协调分级说明 ${phrase}`)
   }
   for (const field of ['kind', 'task', 'blocker_type', 'summary', 'facts', 'ask_manager', 'impact', 'reported_to']) {
     assert.ok(schema.required.includes(field), `schema.required 缺 ${field}`)
@@ -133,10 +136,58 @@ test('DEV-263 角色协议：三角色职责/禁止项/默认 worker/配置示�
     'Manager（调度方）', 'Trigger Worker', '[阻塞]', 'awf-peer send --report',
     'default-worker.json', 'agent-manager', 'trigger-proposal.schema.json', 'blocked-report.template.md',
   ]) {
-    assert.ok(doc.includes(needle), `role-protocol.md 缺 ${needle}`)
+  assert.ok(doc.includes(needle), `role-protocol.md 缺 ${needle}`)
   }
   const roles = readJson('trigger-proposal.schema.json').properties.source.properties.type.enum
   for (const source of ['cron', 'im', 'dingtalk', 'alert', 'webhook', 'ci', 'pr', 'file', 'patrol']) {
     assert.ok(roles.includes(source), `Trigger 来源缺 ${source}`)
   }
+})
+
+test('DEV-263 协调分级：升级门槛 / 自决范围 / 聚合与低风险路由写入协议', () => {
+  const doc = readText('role-protocol.md')
+  for (const needle of [
+    '### 2.1 协调分级：升级门槛',
+    'Manager 不是所有问题的默认协调者',
+    '项目级 lead', '整合 owner', '分配器', 'merge 锁',
+    '同项目内', '不默认上报 Manager',
+    '普通进展 / 回执 / 日常协调不刷 Manager',
+    '问题、已尝试、候选方案 / 建议、需谁决策',
+    '需求不清 / 范围 / 优先级 / 验收需拍板',
+    '跨项目冲突或协调', '外部资源 / 权限阻塞', '方案取舍需业务决策',
+    '聚合为 digest', '按触发源 / 目标项目 / 优先级',
+    'risk: low', 'auto_route', 'manager_decision',
+  ]) {
+    assert.ok(doc.includes(needle), `role-protocol.md 缺协调分级要点 ${needle}`)
+  }
+})
+
+test('DEV-263 Trigger 聚合 / 风险分级 / 自动路由：schema 字段与示例', () => {
+  const schema = readJson('trigger-proposal.schema.json')
+  const example = readJson('trigger-proposal.example.json')
+  assert.ok(schema.properties.aggregation, 'schema 缺 aggregation')
+  assert.deepEqual(schema.properties.aggregation.required, ['group_key', 'count', 'trigger_ids'])
+  assert.deepEqual(schema.properties.risk.enum, ['low', 'medium', 'high'])
+  assert.deepEqual(schema.properties.auto_route.required, ['decision'])
+  assert.deepEqual(schema.properties.auto_route.properties.decision.enum, ['auto_task', 'manager_decision'])
+  assert.equal(schema.additionalProperties, false)
+  assert.match(schema.description, /聚合为 digest/)
+  assert.match(schema.properties.auto_route.description, /预配置/)
+  assert.equal(example.risk, 'low')
+  assert.equal(example.auto_route.decision, 'auto_task')
+  assert.deepEqual(example.aggregation.trigger_ids, [example.trigger_id])
+  assert.deepEqual(validate(example, schema), [])
+
+  const badCount = structuredClone(example)
+  badCount.aggregation.count = 0
+  assert.ok(validate(badCount, schema).some((e) => e.includes('aggregation.count')))
+  const noTriggerIds = structuredClone(example)
+  delete noTriggerIds.aggregation.trigger_ids
+  assert.ok(validate(noTriggerIds, schema).some((e) => e.includes('trigger_ids')))
+  const badRisk = structuredClone(example)
+  badRisk.risk = 'critical'
+  assert.ok(validate(badRisk, schema).some((e) => e.includes('risk')))
+  const badDecision = structuredClone(example)
+  badDecision.auto_route.decision = 'dispatch_now'
+  assert.ok(validate(badDecision, schema).some((e) => e.includes('auto_route.decision')))
 })

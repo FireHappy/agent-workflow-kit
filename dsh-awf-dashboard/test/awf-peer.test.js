@@ -3051,6 +3051,16 @@ test('DEV-263 --report：worker 仅可向 manager 项目回报，不能伪装派
     st.sessions = [{ id: 'ses_manager', title: '[awf] [test] manager', directory: managerDir, time: { created: 9000, updated: 9000 } }]
     writeFileSync(fixture.ocState, JSON.stringify(st))
 
+    // --report 不能搭配 --worker / --pool：否则会绕过角色门禁变成真正派发
+    for (const extra of [['--pool'], ['--worker', 'some-worker']]) {
+      const bypass = await runPeer(
+        ['send', '--report', '--no-reply', ...extra, '[阻塞] x', '--project', managerDir, '--json'],
+        fixture.env, fixture.project,
+      )
+      assert.notEqual(bypass.code, 0)
+      assert.match(bypass.stderr, /--report 只用于向 Manager 回报/)
+    }
+
     const reported = await runPeer(
       ['send', '--report', '--no-reply', 'opencode:ses_manager', '[阻塞] 请 Manager 协调', '--project', managerDir, '--wait', '--timeout', '10', '--json'],
       fixture.env, fixture.project,

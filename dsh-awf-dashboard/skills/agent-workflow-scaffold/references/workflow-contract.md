@@ -92,10 +92,11 @@
 
 `project.yaml` 的 `worker_role` 取值 `manager|worker|trigger`（未填 = worker），可选 `reports_to: manager`；`awf init --worker-role` 可写、`awf check` 校验、`awf projects` / `awf find` / 工会展示角色类型（保留 role 描述）。完整协议：`references/role-protocol.md`。
 
-- **Manager**（`manager`）：唯一可派发 / 协调 / 改派 / 改优先级；不做具体开发。派发前确认发起方 `worker_role: manager`。
-- **Worker**（`worker`）：只接单开发、验证、按回执格式回报；不派发、不协调其他 Worker、不自改范围 / 优先级；遇需求不清 / 依赖冲突 / 权限 / 方案取舍 → 标准 `[阻塞]` 报告（`references/blocked-report.template.md`）回报 Manager。
-- **Trigger Worker**（`trigger`）：监听触发源，校验 / 去重 / 防抖 / 限流，只向 Manager 提交标准 Trigger 提案（`references/trigger-proposal.schema.json`）；不做开发、不直接派活、不改优先级 / 范围；提案中建议的项目 / 验收 / 优先级仅为建议。
-- 流转：触发源 → Trigger 提案 → Manager 决策派发 → Worker 开发验证 → 回执 / `[阻塞]` 报告 → Manager 协调 / 验收。`awf-peer send` 对非 Manager 发起方默认拒绝；Worker / Trigger 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`；`awf-peer role --json` 查看角色。
+- **Manager**（`manager`）：唯一可跨项目派发 / 协调 / 改派 / 改优先级 / 拍板；只接升级事项（§2.1），不做具体开发。派发前确认发起方 `worker_role: manager`。
+- **Worker**（`worker`）：只接单开发、验证、按回执格式回报；不跨项目派发、不自改范围 / 优先级；同项目内任务号 / 合并 / rebase / 文件范围冲突自决或走项目级 lead / 整合 owner / 分配器 / merge 锁 / Worker 间直接沟通；仅升级门槛 → 标准 `[阻塞]` 报告（问题 / 已尝试 / 候选方案 / 需谁决策，`references/blocked-report.template.md`）回报 Manager。
+- **Trigger Worker**（`trigger`）：监听触发源，校验 / 去重 / 防抖 / 限流，按触发源 / 目标项目 / 优先级聚合 digest，只向 Manager 提交标准 Trigger 提案（`references/trigger-proposal.schema.json`）；不做开发、不直接派活、不改优先级 / 范围；仅 `risk: low` 且命中 Manager 预配置路由规则可自动开低风险任务票，否则升级 Manager 决策；提案中建议的项目 / 验收 / 优先级仅为建议。
+- **协调分级**：Manager 不是所有问题的默认协调者。项目级 lead / 整合 owner / 分配器 / merge 锁 先处理同项目冲突；仅需求 / 范围 / 优先级 / 验收需拍板、跨项目、外部资源 / 权限、业务取舍、违规风险、项目内无解才升级 Manager（见 role-protocol §2.1）。
+- 流转：触发源 → Trigger 提案（聚合 digest / 预配置低风险路由）→ Manager 决策派发 → Worker 开发验证（同项目冲突走项目级 lead 等）→ 回执 / 升级门槛 `[阻塞]` → Manager 协调 / 验收。`awf-peer send` 对非 Manager 发起方默认拒绝；Worker / Trigger 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`；`awf-peer role --json` 查看角色。
 
 ## 路由与技能使用记录
 

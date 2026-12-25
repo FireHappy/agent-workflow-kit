@@ -1917,7 +1917,13 @@ ROLE_REF="$SKILLS_DIR/agent-workflow-scaffold/references"
 assert_file "$ROLE_REF/role-protocol.md" "角色协议 role-protocol.md"
 assert_file "$ROLE_REF/blocked-report.template.md" "阻塞报告模板"
 assert_grep '\[阻塞\]' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含 [阻塞] 标题"
-assert_grep '需要 Manager 协调' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含协调请求"
+assert_grep '需谁决策' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含需谁决策"
+assert_grep '问题（事实）' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含问题（事实）"
+assert_grep '候选方案 / 建议' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板含候选方案 / 建议"
+assert_grep '升级门槛' "$ROLE_REF/blocked-report.template.md" "阻塞报告模板标明仅用于升级门槛"
+assert_grep '协调分级' "$ROLE_REF/role-protocol.md" "角色协议含协调分级 / 升级门槛"
+assert_grep '项目级 lead' "$ROLE_REF/role-protocol.md" "角色协议含项目级 lead / 整合 owner"
+assert_grep '聚合为 digest' "$ROLE_REF/role-protocol.md" "角色协议含 Trigger 聚合 digest"
 for _j in blocked-report.schema.json trigger-proposal.schema.json trigger-proposal.example.json; do
   if python3 -m json.tool "$ROLE_REF/$_j" >/dev/null 2>&1; then
     ok "DEV-263 $_j 是合法 JSON"
@@ -1928,6 +1934,13 @@ done
 for _k in trigger_id dedupe_key raw_content expected_response_by suggestion; do
   if grep -q "\"$_k\"" "$ROLE_REF/trigger-proposal.schema.json"; then
     ok "DEV-263 Trigger 提案 schema 含 $_k"
+  else
+    bad "DEV-263 Trigger 提案 schema 缺 $_k"
+  fi
+done
+for _k in aggregation risk auto_route; do
+  if grep -q "\"$_k\"" "$ROLE_REF/trigger-proposal.schema.json"; then
+    ok "DEV-263 Trigger 提案 schema 含 ${_k}（聚合 / 风险分级 / 自动路由）"
   else
     bad "DEV-263 Trigger 提案 schema 缺 $_k"
   fi
@@ -1944,7 +1957,7 @@ done
 role_docs="$SKILLS_DIR/agent-dispatch/SKILL.md $SKILLS_DIR/team-flow/SKILL.md $SKILLS_DIR/agent-workflow-scaffold/SKILL.md $SKILLS_DIR/agent-workflow-scaffold/references/workflow-contract.md $SKILLS_TPL/AGENTS.md.tmpl $SKILLS_TPL/README.md"
 [ -f "$KIT_DIR/README.md" ] && role_docs="$role_docs $KIT_DIR/README.md"
 for _f in $role_docs; do
-  if grep -q 'worker_role' "$_f" && grep -q 'Trigger' "$_f"; then
+  if grep -q 'worker_role' "$_f" && grep -q 'Trigger' "$_f" && grep -q '升级门槛' "$_f" && grep -q '项目级 lead' "$_f"; then
     ok "DEV-263 $(basename "$_f") 同步三类角色"
   else
     bad "DEV-263 $(basename "$_f") 未同步角色协议"

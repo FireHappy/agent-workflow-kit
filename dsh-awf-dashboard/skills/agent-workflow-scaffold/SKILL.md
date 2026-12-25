@@ -121,9 +121,10 @@ agent-workflow/
 
 `project.yaml` 新增 `worker_role: manager|worker|trigger`（未填 = worker，兼容存量）与可选 `reports_to: manager`；`awf init --worker-role ...` 可直接写（缺省 worker）。三角色职责 / 禁止项、`[阻塞]` 报告与 Trigger 提案模板见 `references/role-protocol.md`（`blocked-report.template.md` / `blocked-report.schema.json` / `trigger-proposal.schema.json` / `trigger-proposal.example.json`）。
 
-- `manager`：唯一可派发 / 协调 / 改派 / 改优先级；不做具体开发（自执行需审批）。
-- `worker`：只接单开发、验证、回报；不派发、不协调其他 Worker、不自改范围 / 优先级；遇阻按 `[阻塞]` 报告回报 Manager。
-- `trigger`：监听触发源 → 校验 / 去重 / 防抖 / 限流 → 只向 Manager 提交任务提案；不做开发、不直接派发、不改优先级 / 范围。
+- `manager`：唯一可跨项目派发 / 协调 / 改派 / 改优先级 / 拍板；只接升级事项，不做具体开发（自执行需审批）。
+- `worker`：只接单开发、验证、回报；不跨项目派发、不自改范围 / 优先级；同项目内实现 / 任务号 / 合并 / rebase / 文件范围冲突自决或走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通；仅升级门槛 → `[阻塞]` 报告（问题 / 已尝试 / 候选方案 / 需谁决策）回报 Manager。
+- `trigger`：监听触发源 → 校验 / 去重 / 防抖 / 限流 → 按触发源 / 目标项目 / 优先级聚合 digest，只向 Manager 提交任务提案；不做开发、不直接派发、不改优先级 / 范围；仅 `risk: low` 且命中 Manager 预配置路由规则可自动开低风险任务票，不确定 / 高风险 / 跨项目 / 需老板拍板 → Manager 决策。
+- **协调分级 / 升级门槛**见 role-protocol §2.1：Manager 不是所有问题的默认协调者，同项目冲突先走项目级 lead / 整合 owner / 分配器 / merge 锁。
 - `awf projects` 增「角色类型」列（保留角色描述），`awf find` 第 4 列是角色类型，工会 `~/.agents/AGENTS.md` 同样展示；`awf check` 校验非法 `worker_role` / `reports_to`。
 - 示例：agent-manager = manager；default-worker = worker + reports_to: manager；trigger = trigger + reports_to: manager（配置示例含 `default-worker.json` 标注，见 role-protocol.md §1）。
 - `awf-peer send` 按发起方 cwd 项目的 `worker_role` 校验：非 Manager 拒绝派发，Worker / Trigger 用 `--report` 向 Manager 项目回报 / 提案。

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "agent-workflow/blocked-report.schema.json",
   "title": "Worker 标准 [阻塞] 报告",
-  "description": "Worker 遇需求不清/依赖冲突/权限/方案取舍时，按此格式回报 Manager，由 Manager 协调；不得自行派发、协调其他 Worker 或自改范围/优先级。人读模板见 blocked-report.template.md。",
+  "description": "Worker 仅触发升级门槛（需求不清/范围/优先级/验收需拍板、跨项目冲突、外部资源/权限阻塞、方案取舍需业务决策、违背流程/风险、项目内已无法解决）时，按此格式回报 Manager。同项目技术实现/任务号/合并/rebase/文件范围冲突先自决或走项目级 lead/整合 owner/分配器/merge 锁。不得跨项目派发、擅自改范围/优先级或绕过 Manager 拍板。人读模板见 blocked-report.template.md。",
   "type": "object",
   "required": [
     "kind",
@@ -48,12 +48,12 @@
         "type": "string",
         "minLength": 1
       },
-      "description": "已做过什么、为什么走不通"
+      "description": "已尝试：已做过什么、为什么走不通"
     },
     "ask_manager": {
       "type": "string",
       "minLength": 1,
-      "description": "需要 Manager 协调什么：要谁决定什么 / 需要什么资源"
+      "description": "需谁决策（Manager / 老板 / 外部资源方 / 项目 lead 等）：要决定什么 / 需要什么资源"
     },
     "options": {
       "type": "array",

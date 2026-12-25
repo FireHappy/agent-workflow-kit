@@ -44,11 +44,11 @@
 
 角色由 `agent-workflow/project.yaml` 的 `worker_role: manager|worker|trigger` 声明（未填默认 worker），可选 `reports_to: manager`；`awf projects` / `awf find` 展示角色类型（保留 `role` 描述）。**当前项目：worker**（reports_to: manager）。
 
-- **manager（Manager）**：分析需求、拆分、归属判断、派发、协调冲突阻塞、跟踪验收汇报；唯一可协调/改派/改优先级/派发的角色；不做具体开发（自执行需审批）。
-- **worker（Worker）**：只接单开发、验证、按回执格式回报发起方（默认 Manager）；**不派发、不协调其他 Worker、不自改范围/优先级**；遇需求不清/依赖冲突/权限/方案取舍 → 按标准 `[阻塞]` 报告回报 Manager，由 Manager 协调。
-- **trigger（Trigger Worker）**：监听外部/定时/事件触发源（cron、IM/DingTalk、告警、webhook、CI/PR、文件变化、巡检等），做校验、去重/幂等、防抖/限流，生成标准化任务提案上报 Manager 决策；**不做开发、不直接派活、不改优先级/范围**；维护触发配置与触发日志，异常回报 Manager。
+- **manager（Manager）**：分析需求、拆分、归属判断、派发、**接收升级事项**并协调冲突阻塞、跟踪验收汇报；唯一可跨项目派发/改派/改优先级/拍板；只接升级事项（role-protocol §2.1），不做具体开发（自执行需审批）。
+- **worker（Worker）**：只接单开发、验证、按回执格式回报发起方（默认 Manager）；**不跨项目派发、不自改范围/优先级**；同项目内实现/测试/文档/修复自决，任务号/合并/rebase/文件范围冲突走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通；仅升级门槛（需求/范围/优先级/验收拍板、跨项目、权限、业务取舍、违规风险、项目内无解）→ 按标准 `[阻塞]` 报告（问题/已尝试/候选方案/需谁决策）回报 Manager。
+- **trigger（Trigger Worker）**：监听外部/定时/事件触发源（cron、IM/DingTalk、告警、webhook、CI/PR、文件变化、巡检等），做校验、去重/幂等、防抖/限流，按触发源/目标项目/优先级聚合 digest 并向 Manager 提交标准化任务提案决策；**不做开发、不直接派活、不改优先级/范围**；仅 `risk: low` 且命中 Manager 预配置路由规则可自动开低风险任务票，否则升级 Manager；维护触发配置与触发日志，异常回报 Manager。
 
-标准 `[阻塞]` 报告模板、Trigger 提案格式与三类角色流转见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`（`awf-peer role` 可查当前项目角色）。`awf-peer` 按发起项目角色拒绝非 Manager 的派发；Worker / Trigger 只可用 `--report` 向 Manager 项目回报。
+协调分级 / 升级门槛见 role-protocol §2.1（Manager 不是所有问题的默认协调者；普通进展 / 项目内日常协调不刷 Manager）；标准 `[阻塞]` 报告模板、Trigger 提案格式与三类角色流转见 `~/.agents/skills/agent-workflow-scaffold/references/role-protocol.md`（`awf-peer role` 可查当前项目角色）。`awf-peer` 按发起项目角色拒绝非 Manager 的派发；Worker / Trigger 只可用 `--report` 向 Manager 项目回报。
 
 ## 校验
 

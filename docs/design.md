@@ -90,7 +90,7 @@ worker/router 对偶模型下，每个已登记项目是网络中的一个 worke
 - **怎么带出**：`awf find <别名|ID>` 输出 `id\t路径\t角色`；`awf projects` 表格含「角色」列；两者 role 缺省回退到 `name`，再缺省输出 `-`，向后兼容。
 - **register 提示**：登记时无 role 输出填写提示，有 role 输出「已登记 worker 名牌」。
 - **router 怎么用**：检索工会（`awf find` / `awf projects`）时角色说明随行带出，路由决策更精准；**权限（ACL / scopes 校验 / actions 白名单）本轮明确不做**，role 只是可读名牌，无校验语义。（DEV-263 起：可读名牌 `role` 仍无校验语义；带校验语义的是 `worker_role`，见下节。）
-- **DEV-263 角色类型**：`project.yaml` 新增 `worker_role: manager|worker|trigger`（未填 = worker）与可选 `reports_to: manager`。`awf projects` 增「角色类型」列（保留角色描述）、`awf find` 输出 `id\t路径\t角色\t角色类型`、工会 `~/.agents/AGENTS.md` 同列；`awf check` 校验非法值。三角色职责/禁止项、`[阻塞]` 报告与 Trigger 提案 schema、流转、示例见 `dsh-awf-dashboard/skills/agent-workflow-scaffold/references/role-protocol.md`。`awf-peer send` 按发起方 cwd 项目角色做门禁（Manager 唯一派发；Worker/Trigger 用 `--report` 向 Manager 项目回报）。
+- **DEV-263 角色类型**：`project.yaml` 新增 `worker_role: manager|worker|trigger`（未填 = worker）与可选 `reports_to: manager`。`awf projects` 增「角色类型」列（保留角色描述）、`awf find` 输出 `id\t路径\t角色\t角色类型`、工会 `~/.agents/AGENTS.md` 同列；`awf check` 校验非法值。三角色职责/禁止项、`[阻塞]` 报告与 Trigger 提案 schema、流转、示例见 `dsh-awf-dashboard/skills/agent-workflow-scaffold/references/role-protocol.md`。`awf-peer send` 按发起方 cwd 项目角色做门禁（Manager 唯一派发；Worker/Trigger 用 `--report` 向 Manager 项目回报）。**协调分级（DEV-263 补充）**：Manager 不是所有问题的默认协调者；Worker 自决同项目实现 / 任务号 / 合并 / rebase 冲突（项目级 lead / 整合 owner / 分配器 / merge 锁 / Worker 间直接沟通），仅需求 / 范围 / 优先级 / 验收拍板、跨项目、外部权限、业务取舍、违规风险、项目内无解才升级 Manager；Trigger 按触发源 / 目标项目 / 优先级聚合 digest，仅 `risk: low` 且命中 Manager 预配置路由规则可自动开低风险任务票（role-protocol §2.1 / §4）。
 - **派发票据**：票据头「目标项目：<别名>（<绝对路径>）」仍是唯一目标来源；「目标 worker：<别名>」别名寻址与路径语义会引入第二条寻址线，影响面大，本轮只做文档说明不强改解析——需要角色信息时在寻址侧（find/projects）带出即可。
 
 ## 经验/工具积累闭环（worker 记忆）

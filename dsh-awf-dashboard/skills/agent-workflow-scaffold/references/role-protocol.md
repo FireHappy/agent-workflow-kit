@@ -2,7 +2,8 @@
 
 > 老板原话：「我们可以给我们的 worker 增加角色属性，例如我们可以暂时有 manager worker trigger worker，只负责任务开发，以及结果反馈，他不负责任务的协调，如果开发中遇到问题，他应该汇报给 manager 让他进行协调处理，trigger worker 你来补充下」。
 >
-> 本文是三类角色的共享契约：职责、禁止项、`[阻塞]` 报告与 Trigger 提案格式、流转与校验。
+> 本文是三类角色的共享契约：职责、禁止项、`[阻塞]` 报告与 Trigger 提案格式、流转与校验，
+> 以及**协调分级 / 升级门槛**（§2.1，DEV-263 补充：不让所有事都收口到 Manager）。
 > 由 `agent-workflow-scaffold` 的 `role-protocol.md` 统一维护，并在
 > `AGENTS.md.tmpl`、`agent-dispatch` / `team-flow` / `agent-workflow-scaffold` 技能、
 > `workflow-contract.md` 与各项目 `AGENTS.md` 中引用（不重复定义）。
@@ -18,9 +19,9 @@ reports_to: manager
 
 | worker_role | 名称 | 一句话职责 | 禁止 |
 |---|---|---|---|
-| `manager` | Manager（调度方） | 分析需求、拆分、归属判断、派发、协调冲突阻塞、跟踪验收汇报；**唯一**可协调 / 改派 / 改优先级 / 派发 | 不做具体开发（自执行需审批） |
-| `worker` | Worker | 只接单开发、验证、按回执格式反馈结果（回报发起方，默认 Manager） | 不派活、不协调其他 Worker、不自改范围 / 优先级；不得绕过 Manager 做取舍 |
-| `trigger` | Trigger Worker | 监听外部 / 定时 / 事件触发源（cron、IM / DingTalk、告警、webhook、CI / PR、文件变化、巡检等），做校验、去重 / 幂等、防抖 / 限流，生成标准化任务提案上报 Manager 决策；维护触发配置与触发日志 | 不做开发、不直接派活、不改优先级 / 范围；异常只回报 Manager |
+| `manager` | Manager（调度方） | 分析需求、拆分、归属判断、派发、**接收升级事项**并协调 / 改派 / 改优先级、跟踪验收汇报；**唯一**可跨项目派发 / 改派 / 改优先级 / 拍板 | 不做具体开发（自执行需审批）；不接非升级的日常进展 / 普通协调 |
+| `worker` | Worker | 只接单开发、验证、按回执格式反馈结果（回报发起方，默认 Manager）；自己任务的技术实现 / 测试 / 文档 / 修复自决；同项目内任务号 / 合并 / rebase / 文件范围冲突先用项目级 lead / 整合 owner / 分配器 / merge 锁，或 Worker 间直接沟通 | 不跨项目派活、不擅自改范围 / 优先级、不绕过 Manager 拍板；**升级门槛外不回报 Manager** |
+| `trigger` | Trigger Worker | 监听外部 / 定时 / 事件触发源（cron、IM / DingTalk、告警、webhook、CI / PR、文件变化、巡检等），做校验、去重 / 幂等、防抖 / 限流，按触发源 / 目标项目 / 优先级**聚合成 digest 提案**；维护触发配置与触发日志；**可经 Manager 预配置的低风险路由规则自动开低风险任务票** | 不做开发、不直接派活、不改优先级 / 范围；不确定 / 高风险 / 跨项目 / 需老板拍板才升级 Manager |
 
 - **未填 `worker_role` 的存量项目视作 `worker`**（`awf projects` / `awf find` / `awf-peer role` 一致）。
 - `awf check` 校验：`worker_role` 只允许 `manager|worker|trigger`；`reports_to` 目前只允许 `manager`，非法值 FAIL。
@@ -71,18 +72,32 @@ reports_to: manager
                                       └─ 采纳后由 Manager 派发给 Worker
 
 Manager：分析需求 → 拆分/归属判断 → 派发 Worker → 跟踪 → 验收汇报
-   └─ Worker：接单 → 开发/验证 → 按回执格式回报（改动 / commit / 验证输出 / 未验证点）
-        └─ 遇需求不清 / 依赖冲突 / 权限 / 方案取舍
-              └─ 标准 [阻塞] 报告 ──► Manager 协调（澄清/改派/改优先级/拍板）→ 继续
-                                      （Worker 不自行协调其他 Worker、不自改范围/优先级）
+   └─ Worker：接单 → 自决实现 / 验证（同项目冲突走项目级 lead / 整合 owner / 分配器 / merge 锁，或 Worker 间直接沟通）
+        ├─ 完成 / 最终失败 ──► [回执] 回报发起方（默认 Manager）
+        └─ 仅触发 §2.1 升级门槛 ──► 标准 [阻塞] 报告 ──► Manager 协调（澄清/改派/改优先级/拍板）→ 继续
 
 Trigger 异常（触发源不可用、校验失败、去重异常、限流触发等）──► 回报 Manager（可附 [阻塞] 报告）
 ```
 
-- **Manager 是唯一派发 / 协调 / 改派 / 改优先级的一方**；Worker 与 Trigger Worker 只向 Manager 回报 / 提案。
+- **Manager 是唯一跨项目派发 / 改派 / 改优先级 / 拍板的一方**；Worker 与 Trigger Worker 不跨项目派活、不擅自改范围 / 优先级。同项目内协作按 §2.1，Worker 之间可直接沟通或走项目级 lead，不默认上报 Manager。
 - Worker 的**结果反馈**按现有回执格式回报发起方（默认 Manager，`reports_to`）：目标项目任务 ID、改动、commit、验证输出、未验证点。
 - Trigger 的**日常运行**（定时轮询、去重、触发日志）可自治；**任务立项 / 派发 / 优先级 / 范围**只由 Manager 决定，提案里的目标项目 / 验收 / 优先级**仅为建议**。
 - 团队内（team-flow）队长可在已授权任务范围内做团队内分解与复核；跨项目派发、改派、改优先级仍只由 Manager，`worker_role` 的边界不变。
+
+### 2.1 协调分级：升级门槛（DEV-263 补充）
+
+**Manager 不是所有问题的默认协调者**。Worker / Trigger 先按下面分级处理，只有「升级到 Manager」的事项才占用 Manager：
+
+| 级别 | 谁处理 | 范围 |
+|---|---|---|
+| L1 Worker 自决 | Worker 自己 | 自己任务的技术实现 / 测试 / 文档 / 修复 / 自行指定独立复核子 agent；同项目内任务号、文件范围、合并 / rebase 冲突优先由项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通协调 |
+| L2 项目级 lead / 整合 owner | 该项目指定（可写进项目 AGENTS.md / 任务包） | 同项目多 Worker 之间的任务号分配、合并顺序、rebase 冲突、文件范围冲突；解决不了再升级 L3 |
+| L3 升级到 Manager | Manager | ① 需求不清 / 范围 / 优先级 / 验收需拍板；② 跨项目冲突或协调；③ 外部资源 / 权限阻塞；④ 方案取舍需业务决策；⑤ 违背流程 / 风险；⑥ 项目内已无法解决 |
+
+- Worker 只在**完成**、**最终失败**或**触发 L3 升级门槛**时回报 Manager；普通进展 / 回执 / 日常协调不刷 Manager。
+- 升级 / 阻塞报告仍需带：**问题、已尝试、候选方案 / 建议、需谁决策**（`[阻塞]` 模板字段见 §3）。
+- Manager 侧只保留**锚点 / 决策 / 验收**事项；不接常规进展、不接项目内日常协调。
+- Trigger 聚合 / 批量化见 §4：按触发源 / 目标项目 / 优先级聚合 digest；可经 Manager **预配置**的低风险路由规则自动开低风险任务票；不确定 / 高风险 / 跨项目 / 需老板拍板才升级 Manager。
 
 ### 权限校验（`awf-peer`）
 
@@ -96,6 +111,7 @@ Trigger 异常（触发源不可用、校验失败、去重异常、限流触发
 | 未填 / 无法识别 | 按 `worker` 处理（拒绝派发） | 同上 |
 
 - 拒绝信息会说明角色、禁止项、应走的 `[阻塞]` 报告 / Trigger 提案模板、Manager 项目目录修正方法。
+- `--report` 必须显式传 `<client>:<session_id>`（已有的 Manager 会话）；禁止与 `--worker` / `--pool` 同用（那会变成真正派发，非 Manager 角色一律拒绝）。
 - 自动回传（Worker 结果回执）走 `awf-peer` 内部回投，不经 `send` 门禁。
 - 紧急迁移逃生口 `AWF_PEER_ROLE_GATE=0` 仅跳过门禁并 stderr 警告（不推荐、需 Manager 同意）。
 - 若发起项目确为 Manager：在它的 `agent-workflow/project.yaml` 写 `worker_role: manager`。
@@ -114,17 +130,17 @@ awf-peer role --project . --json
 
 ## 3. 标准 `[阻塞]` 报告（Worker → Manager）
 
-Worker 遇到**需求不清 / 依赖冲突 / 权限 / 方案取舍**（或任何需要协调的阻塞）时，**不要自己拍板或找其他 Worker 协调**，按下面格式回报 Manager：
+Worker 仅在**触发 §2.1 的升级门槛**（需求不清 / 范围 / 优先级 / 验收需拍板、跨项目冲突、外部资源 / 权限阻塞、方案取舍需业务决策、违背流程 / 风险、项目内已无法解决）时按下面格式回报 Manager。**同项目内的技术实现 / 任务号 / 合并 / rebase / 文件范围冲突**先自决或走项目级 lead / 整合 owner / 分配器 / merge 锁 / Worker 间直接沟通，不默认上报 Manager；也不得自己越过 Manager 做跨项目 / 需老板拍板的决定。报告必须带：**问题、已尝试、候选方案 / 建议、需谁决策**。
 
 ```md
-[阻塞] <一句话阻塞点>
+[阻塞] <一句话问题 / 阻塞点>
 
 - 任务：<目标项目任务 ID / 票据 / worktree 分支>
 - 类型：需求不清 | 依赖冲突 | 权限 | 方案取舍 | 其他
-- 事实：<证据：命令 / 输出 / 文件:行号 / 链接>
+- 问题（事实）：<证据：命令 / 输出 / 文件:行号 / 链接>
 - 已尝试：<已做过什么、为什么走不通>
-- 需要 Manager 协调：<要谁决定什么、需要什么资源>
-- 备选方案：<A / B 及取舍；没有就写「无」>
+- 候选方案 / 建议：<A / B 及取舍；没有就写「无」>
+- 需谁决策：<Manager / 老板 / 外部资源方 / 项目 lead 等；要决定什么、需要什么资源>
 - 影响：<不处理会卡住什么、时间敏感度>
 - 回报对象：<Manager 会话 / caller>
 ```
@@ -132,6 +148,7 @@ Worker 遇到**需求不清 / 依赖冲突 / 权限 / 方案取舍**（或任何
 - 可复制模板：`blocked-report.template.md`（同目录）。
 - 机器可读 schema：`blocked-report.schema.json`（`kind: "blocked"`；`blocker_type` 枚举同上；
   `facts` 至少 1 条；`reported_to` 必填）。
+- 字段映射：问题 = `summary` + `facts`；已尝试 = `attempted`；候选方案 / 建议 = `options`；需谁决策 = `ask_manager`。
 - 报告发出后保持原状态等待 Manager 裁决；期间只做 Manager 已授权的范围内工作，不擅自换方案、改范围或改优先级。
 
 ### 结果回执（Worker → 发起方 / Manager）
@@ -163,6 +180,10 @@ Trigger Worker 校验、去重 / 幂等、防抖 / 限流后，向 Manager 提�
 | `expected_response_by` | 期望 Manager 响应时限（ISO 8601 截止时间） |
 
 常用可选字段：`title`、`triggered_at`、`status`（固定 `"proposed"`）、`dedupe`（`window_seconds` / `occurrences` / `suppressed_count`）。
+
+**聚合 / 批量化（优先于逐条上报）**：Trigger Worker 按**触发源 / 目标项目 / 优先级**聚合为 digest，不把每条事件单独抛 Manager。用可选字段 `aggregation` 记录：`group_key`（聚合键）、`count`、`trigger_ids`（同组触发 ID）。一次 digest 只提交一条提案；组内其余事件留在触发日志。
+
+**风险分级与自动路由**：可选 `risk`（`low|medium|high`）与 `auto_route`（`rule_id` + `decision`）。Manager 可**预配置**低风险路由规则：仅 `risk: low` 且命中已配置 `rule_id` 时，Trigger 可按规则建低风险任务票 / 路由（`decision: "auto_task"`）；不确定 / 高风险 / 跨项目 / 需老板拍板的，一律 `decision: "manager_decision"` 升级 Manager。`auto_route` 只是按 Manager 既有授权执行，Trigger Worker 仍不改优先级 / 范围、不直接派活。
 
 - JSON Schema：`trigger-proposal.schema.json`（draft 2020-12）。
 - 示例：`trigger-proposal.example.json`。

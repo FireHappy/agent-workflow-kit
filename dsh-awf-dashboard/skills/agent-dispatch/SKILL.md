@@ -36,12 +36,12 @@ DISPATCH="${AGENTS_HOME:-$HOME/.agents}/skills/agent-dispatch/scripts"
 
 | 角色 | 可以 | 禁止 |
 |---|---|---|
-| **Manager** (`manager`) | 分析需求、拆分、归属判断、派发、协调冲突阻塞、改派 / 改优先级、跟踪验收汇报（**唯一**） | 不做具体开发（自执行需审批） |
-| **Worker** (`worker`) | 接单开发、验证、按回执格式回报发起方（默认 Manager） | 不派活、不协调其他 Worker、不自改范围 / 优先级；不自行拍板需求 / 方案 |
-| **Trigger Worker** (`trigger`) | 监听触发源（cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等），校验、去重 / 幂等、防抖 / 限流，向 Manager 提交标准化任务提案，维护触发配置与触发日志 | 不做开发、不直接派发、不改优先级 / 范围 |
+| **Manager** (`manager`) | 分析需求、拆分、归属判断、派发、**接收升级事项**并协调 / 改派 / 改优先级、跟踪验收汇报（**唯一**跨项目派发 / 拍板） | 不做具体开发（自执行需审批）；不接非升级的日常进展 / 普通协调 |
+| **Worker** (`worker`) | 接单开发、验证、按回执格式回报发起方（默认 Manager）；同项目内实现 / 测试 / 文档 / 修复自决，任务号 / 合并 / rebase / 文件范围冲突先走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通 | 不跨项目派活、不自改范围 / 优先级、不绕过 Manager 拍板；**升级门槛外不回报 Manager** |
+| **Trigger Worker** (`trigger`) | 监听触发源（cron / IM / 告警 / webhook / CI / PR / 文件 / 巡检等），校验、去重 / 幂等、防抖 / 限流，按触发源 / 目标项目 / 优先级**聚合成 digest 提案**，维护触发配置与触发日志；可经 Manager 预配置低风险路由规则自动开低风险任务票 | 不做开发、不直接派发、不改优先级 / 范围；不确定 / 高风险 / 跨项目 / 需老板拍板才升级 Manager |
 
-- Worker 遇到需求不清 / 依赖冲突 / 权限 / 方案取舍 → 用标准 **`[阻塞]` 报告**回报 Manager，由 Manager 协调；不要自己找其他 Worker 协调、不要改范围或优先级。模板 `references/blocked-report.template.md`（机器可读 `blocked-report.schema.json`）。
-- Trigger Worker 只向 Manager 提交**提案**（建议目标项目 / 验收 / 优先级 / 期望响应时限**仅为建议**）：`references/trigger-proposal.schema.json` + `trigger-proposal.example.json`。
+- **协调分级（role-protocol §2.1）**：Manager 不是所有问题的默认协调者。Worker 自决自己任务的技术实现 / 测试 / 文档 / 修复；同项目任务号 / 合并 / rebase / 文件范围冲突先走项目级 lead / 整合 owner / 分配器 / merge 锁或 Worker 间直接沟通。**仅**需求不清 / 范围 / 优先级 / 验收需拍板、跨项目冲突、外部资源 / 权限阻塞、方案取舍需业务决策、违背流程 / 风险、项目内已无法解决 → 标准 **`[阻塞]` 报告**回报 Manager（问题 / 已尝试 / 候选方案 / 需谁决策）。普通进展 / 回执不刷 Manager。模板 `references/blocked-report.template.md`（机器可读 `blocked-report.schema.json`）。
+- Trigger Worker 只向 Manager 提交**提案**（建议目标项目 / 验收 / 优先级 / 期望响应时限**仅为建议**）：`references/trigger-proposal.schema.json` + `trigger-proposal.example.json`。**按触发源 / 目标项目 / 优先级聚合 digest**（`aggregation`），不逐条抛 Manager；仅 `risk: low` 且命中 Manager 预配置 `auto_route.rule_id` 才可按规则自动开低风险任务票（`decision: auto_task`），不确定 / 高风险 / 跨项目 / 需老板拍板 → `manager_decision` 升级 Manager。
 - **`awf-peer send` 默认角色门禁**：发起方 `worker_role` 非 `manager` → 拒绝派发并提示走 `[阻塞]` 报告 / Trigger 提案。Worker / Trigger 回报 Manager 用 `awf-peer send --report --no-reply --project <Manager 项目目录> dsh:<Manager 会话> "<[阻塞] 报告 / 提案>"`（`--report` 只允许指向 `worker_role: manager` 的项目）；Manager 项目须在其 `project.yaml` 写 `worker_role: manager`。自动回传的 Worker 回执不受门禁影响。
 - 查看角色：`"$DISPATCH/awf-peer" role --project . --json` → `worker_role` / `reports_to` / `dispatch_allowed`。
 - 迁移应急：`AWF_PEER_ROLE_GATE=0` 跳过门禁（stderr 警告，仅 Manager 同意时）。
@@ -278,5 +278,5 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 - 不要自动使用 `--dangerously-*` / bypass 权限；不要在 prompt 中夹带密钥/凭据
 - 不要在不清楚来源时把任务同时派给同一 Worker 的多个客户端会话
 - 不要把「已送达/已入队」当作「已完成」
-- Worker / Trigger Worker 不得用 `awf-peer send` 派发或协调其他 Worker、不得自改范围 / 优先级；遇阻按 `[阻塞]` 报告回报 Manager，Trigger 只提交提案
+- Worker / Trigger Worker 不得用 `awf-peer send` 跨项目派发或协调、不得自改范围 / 优先级；仅在升级门槛内（role-protocol §2.1）用 `[阻塞]` 报告回报 Manager，Trigger 只提交提案
 - 不要在 worker / trigger 项目里写 `worker_role: manager` 来绕过角色门禁；Manager 项目才允许 `manager`

@@ -4296,6 +4296,11 @@ def cmd_send(args) -> int:
     if args.title is not None and not str(args.title).strip():
         raise PeerError("--title 不能为空；不修改标题请去掉 --title")
     role_dispatch_gate(project, bool(getattr(args, "report", False)))
+    if args.report and (args.worker or args.pool):
+        raise PeerError(
+            "--report 只用于向 Manager 回报，必须显式传 <client>:<session_id>；"
+            "不支持 --worker / --pool（那属于派发，Manager 之外的角色不能派发）"
+        )
     if not args.no_reply:
         try:
             if args.reply_to:

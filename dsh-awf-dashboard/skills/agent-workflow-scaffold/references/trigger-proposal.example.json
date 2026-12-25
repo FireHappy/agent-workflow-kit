@@ -16,6 +16,17 @@
     "occurrences": 1,
     "suppressed_count": 0
   },
+  "aggregation": {
+    "group_key": "ci:agent-workflow-kit:dev:smoke",
+    "count": 1,
+    "trigger_ids": ["trg-20261226-053000-a1b2c3"],
+    "window_seconds": 3600
+  },
+  "risk": "low",
+  "auto_route": {
+    "rule_id": "ci-smoke-low-risk",
+    "decision": "auto_task"
+  },
   "validation": {
     "passed": true,
     "checks": [
@@ -35,5 +46,5 @@
   },
   "expected_response_by": "2026-12-26T06:30:00+08:00",
   "status": "proposed",
-  "notes": "以上目标项目/验收/优先级仅为建议，等待 Manager 决策派发。"
+  "notes": "以上目标项目 / 验收 / 优先级仅为建议。低风险且命中 Manager 预配置规则 ci-smoke-low-risk → 按规则自动开低风险任务票（Manager 预授权，不是 Trigger 自行派发）；不确定 / 高风险 / 跨项目 / 需老板拍板时 decision 应为 manager_decision。"
 }

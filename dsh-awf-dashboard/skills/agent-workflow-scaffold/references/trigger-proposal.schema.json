@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "agent-workflow/trigger-proposal.schema.json",
   "title": "Trigger Worker 任务提案",
-  "description": "Trigger Worker 校验、去重/幂等、防抖/限流后向 Manager 提交的标准化任务提案。提案字段中的目标项目 / 验收 / 优先级仅为建议，由 Manager 决策是否派发；Trigger Worker 不做开发、不直接派活、不改优先级/范围。",
+  "description": "Trigger Worker 校验、去重/幂等、防抖/限流后向 Manager 提交的标准化任务提案。按触发源 / 目标项目 / 优先级聚合为 digest（aggregation），不把每条事件单独抛 Manager；Manager 可预配置低风险路由规则（risk / auto_route），仅 low 且命中 rule_id 才可按规则自动开低风险任务票，不确定 / 高风险 / 跨项目 / 需老板拍板一律升级 Manager 决策。提案字段中的目标项目 / 验收 / 优先级仅为建议，由 Manager 决策是否派发；Trigger Worker 不做开发、不直接派活、不改优先级/范围。",
   "type": "object",
   "required": [
     "schema_version",
@@ -76,6 +76,38 @@
         "window_seconds": { "type": "integer", "minimum": 0 },
         "occurrences": { "type": "integer", "minimum": 1 },
         "suppressed_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "aggregation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group_key", "count", "trigger_ids"],
+      "description": "聚合 / digest：按触发源 / 目标项目 / 优先级聚合为一条提案，不把每条事件单独抛 Manager；组内其余事件留在触发日志",
+      "properties": {
+        "group_key": { "type": "string", "minLength": 1, "description": "聚合键（按触发源 / 目标项目 / 优先级）" },
+        "count": { "type": "integer", "minimum": 1 },
+        "trigger_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "同组触发 ID（一次 digest 提案内聚合的触发）"
+        },
+        "window_seconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "risk": {
+      "enum": ["low", "medium", "high"],
+      "description": "风险分级；仅 low 且命中 Manager 预配置低风险路由规则才可自动开低风险任务票 / 路由，不确定 / 高风险 / 跨项目 / 需老板拍板一律升级 Manager 决策"
+    },
+    "auto_route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision"],
+      "description": "Manager 预配置的低风险路由规则：decision=auto_task 表示按规则自动开低风险任务票；manager_decision 表示升级 Manager 决策",
+      "properties": {
+        "rule_id": { "type": "string", "minLength": 1, "description": "命中的 Manager 预配置规则 ID（auto_task 时必填，由 Manager 侧规则校验）" },
+        "decision": { "enum": ["auto_task", "manager_decision"] },
+        "task_id": { "type": "string", "minLength": 1, "description": "auto_task 自动创建的任务号（由分配器 / Manager 侧规则给出）" }
       }
     },
     "validation": {
