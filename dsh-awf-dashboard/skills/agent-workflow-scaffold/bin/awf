@@ -3569,6 +3569,8 @@ merge_lock_try_acquire() {
   printf '%s\n' "$branch" > "$dir/branch"
   printf '%s\n' "$note" > "$dir/note"
   printf '%s\n' "$(merge_lock_owner)" > "$dir/owner_token"
+  printf '%s\n' "$$" > "$dir/pid"
+  hostname 2>/dev/null > "$dir/host" || printf 'host\n' > "$dir/host"
   return 0
 }
 
@@ -3629,9 +3631,17 @@ merge_lock_summary() {
 }
 
 merge_lock_json() {
-  local d="$1"
-  printf '{"locked":%s,"owner":"%s","task":"%s","branch":"%s","note":"%s","pid":"%s","host":"%s","acquired_at":"%s","expires_at":"%s","expires_epoch":%s,"expired":%s}' \
-    "$([ -d "$d" ] && printf true || printf false)" \
+  local d="$1" locked="false" expired="false" exp="0"
+  if [ -d "$d" ]; then
+    locked="true"
+    if [ -s "$d/expires_at" ]; then
+      exp="$(tr -dc '0-9' < "$d/expires_at" | head -c 20)"
+      [ -n "$exp" ] || exp="0"
+    fi
+    if merge_lock_is_stale "$d"; then expired="true"; fi
+  fi
+  printf '{"locked":%s,"owner":"%s","task":"%s","branch":"%s","note":"%s","pid":"%s","host":"%s","acquired_at":"%s","expires_at":"%s","expires_epoch":%s,"expired":%s}\n' \
+    "$locked" \
     "$(json_escape "$(cat "$d/owner" 2>/dev/null || true)")" \
     "$(json_escape "$(cat "$d/task" 2>/dev/null || true)")" \
     "$(json_escape "$(cat "$d/branch" 2>/dev/null || true)")" \
@@ -3640,8 +3650,7 @@ merge_lock_json() {
     "$(json_escape "$(cat "$d/host" 2>/dev/null || true)")" \
     "$(json_escape "$(cat "$d/acquired_at" 2>/dev/null || true)")" \
     "$(json_escape "$(cat "$d/expires_at" 2>/dev/null || true)")" \
-    "$(cat "$d/expires_at" 2>/dev/null || printf 0 | tr -dc '0-9'; [ -s "$d/expires_at" ] || printf 0)" \
-    "$([ -d "$d" ] && merge_lock_is_stale "$d" && printf true || printf false)"
+    "$exp" "$expired"
 }
 
 cmd_merge_lock() {
@@ -3964,13 +3973,15 @@ cmd_overview() {
     fi
   fi
   command -v python3 >/dev/null 2>&1 || die "awf overview 需要 python3"
-  AWF_OV_JSON="$json" AWF_OV_PEER="$peer" AWF_OV_ROOT="$root" PYTHONIOENCODING=utf-8 python3 - <<'PY'
+  AWF_OV_JSON="$json" AWF_OV_PEER="$peer" AWF_OV_ROOT="$root" AWF_OV_NO_PEER="$no_peer" PYTHONIOENCODING=utf-8 python3 - <<'PY'
 import os, sys, json, subprocess, glob, datetime
 from concurrent.futures import ThreadPoolExecutor
 
 root = os.environ["AWF_OV_ROOT"]
 peer = os.environ.get("AWF_OV_PEER") or ""
 as_json = os.environ.get("AWF_OV_JSON") == "1"
+no_peer = os.environ.get("AWF_OV_NO_PEER") == "1"
+PEER_MISSING = "已跳过（--no-peer）" if no_peer else "awf-peer 不可用（未找到；可用 AWF_PEER_BIN 指定）"
 CLIENTS = ("dsh", "opencode", "codex", "claude")
 
 
@@ -4026,7 +4037,7 @@ for typ in ("dev", "debug", "docs"):
 
 def peer_call(args, timeout=30):
     if not peer:
-        return None, "awf-peer 不可用（未找到；可用 AWF_PEER_BIN 指定）"
+        return None, PEER_MISSING
     rc, out, err = run([peer] + list(args), timeout)
     data = None
     if out.strip():
@@ -4039,13 +4050,20 @@ def peer_call(args, timeout=30):
     return data, None
 
 
+# linked worktree 内运行时，peer 会话/池按主检出的项目路径登记：取 git worktree list 的第一个（主检出）。
+_peer_root_main = ""
+for _ln in git("worktree", "list", "--porcelain").splitlines():
+    if _ln.startswith("worktree "):
+        _peer_root_main = _ln[len("worktree "):]
+        break
+peer_root = os.path.realpath(_peer_root_main) if _peer_root_main else os.path.realpath(root)
 peer_status, peer_status_err = peer_call(["status", "--json", "--limit", "200"], 40)
-list_data, list_err = peer_call(["list", "--project", root, "--client", "all", "--limit", "100", "--json"], 40)
+list_data, list_err = peer_call(["list", "--project", peer_root, "--client", "all", "--limit", "100", "--json"], 40)
 pools = {}
 pool_errors = {}
 if peer and not list_err:
     with ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {c: ex.submit(peer_call, ["pool", "--project", root, "--client", c, "--json"], 50) for c in CLIENTS}
+        futs = {c: ex.submit(peer_call, ["pool", "--project", peer_root, "--client", c, "--json"], 50) for c in CLIENTS}
         for c in CLIENTS:
             data, err = futs[c].result()
             if data is None:
@@ -4053,7 +4071,7 @@ if peer and not list_err:
             else:
                 pools[c] = data
 elif not peer:
-    list_err = "awf-peer 不可用（未找到；可用 AWF_PEER_BIN 指定）"
+    list_err = PEER_MISSING
     peer_status_err = list_err
 
 sessions_by_client = {}
@@ -4091,7 +4109,7 @@ for c, snap in pools.items():
 timeouts, awaiting, running_tasks = [], [], []
 if isinstance(peer_status, list):
     for t in peer_status:
-        if t.get("project") != root:
+        if os.path.realpath(str(t.get("project") or "")) != peer_root:
             continue
         st = t.get("status")
         reply = t.get("reply") or {}
@@ -4143,7 +4161,7 @@ for i, w in enumerate(wt_blocks):
 
 data = {
     "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-    "project": root, "base_branch": base,
+    "project": root, "peer_project": peer_root, "base_branch": base,
     "tasks": {"current": tasks,
               "review": [t for t in tasks if t["status"] == "review"],
               "blocked": [t for t in tasks if t["status"] == "blocked"],

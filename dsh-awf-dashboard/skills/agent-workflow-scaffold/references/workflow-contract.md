@@ -68,7 +68,7 @@
   --worktree <worktree 路径> --json
 ```
 
-流程（工具内建锁 + 回滚）：git common dir 的 `awf-merge.lock` lease 加锁（TTL 默认 600s，`--wait` 排队）→ 任务分支 rebase 到最新主分支 → 主检出 `merge --ff-only` → **主分支复跑 gate**（`--gate` 优先，其次任务 `验证` 字段，缺省 `check_workflow.sh` + `test/smoke.sh`）→ 成功后清理 worktree 与任务分支；gate 失败自动 `reset --hard` 回合并前并保留 backup ref + worktree/分支，修复后重试。
+流程（工具内建锁 + 回滚）：git common dir 的 `awf-merge.lock` lease 加锁（TTL 默认 1800s，`--wait` 排队）→ 任务分支 rebase 到最新主分支 → 主检出 `merge --ff-only` → **主分支复跑 gate**（`--gate` 优先，其次任务 `验证` 字段，缺省 `check_workflow.sh` + `test/smoke.sh`）→ 成功后清理 worktree 与任务分支；gate 失败自动 `reset --hard` 回合并前并保留 backup ref + worktree/分支，修复后重试。
 
 - 需要手动拿锁 / 让路：`awf merge-lock status --json`、`awf merge-lock acquire [--ttl 秒] [--wait 秒] [--task ID]`、`merge-lock renew`、`merge-lock release`。
 - **禁止多会话并发改主分支指针**：`awf-merge.lock` 被占就不要 `git merge` / `rebase` / `reset` 主分支，用 `awf merge --wait` 等；`awf overview` 的 worktree / 未合并分支区块可看现场。

@@ -1717,6 +1717,11 @@ EOF
     else
       bad "DEV-264 awf merge-lock acquire 失败"
     fi
+    if ( cd "$M264" && "$SKILLS_BIN" merge-lock status --json ) | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("locked") is True and isinstance(d.get("expires_epoch"), int) else 1)' 2>/dev/null; then
+      ok "DEV-264 awf merge-lock status --json 持锁时是合法 JSON"
+    else
+      bad "DEV-264 awf merge-lock status --json 持锁时不是合法 JSON"
+    fi
     if ( cd "$M264" && "$SKILLS_BIN" merge-lock acquire --ttl 60 >/dev/null 2>&1 ); then
       bad "DEV-264 锁被占用时第二次 acquire 仍成功"
     else
@@ -1727,6 +1732,11 @@ EOF
       ok "DEV-264 awf merge-lock release 后解锁"
     else
       bad "DEV-264 awf merge-lock release 后未解锁"
+    fi
+    if ( cd "$M264" && "$SKILLS_BIN" merge-lock status --json ) | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("locked") is False and d.get("expires_epoch") == 0 else 1)' 2>/dev/null; then
+      ok "DEV-264 awf merge-lock status --json 无锁时是合法 JSON"
+    else
+      bad "DEV-264 awf merge-lock status --json 无锁时不是合法 JSON"
     fi
     M264_MOUT="$( cd "$M264" && "$SKILLS_BIN" merge feat/DEV-601-x --task DEV-601 --gate "true" --json 2>&1 || true )"
     if printf '%s' "$M264_MOUT" | grep -q '"ok":true'; then
@@ -1788,6 +1798,11 @@ EOF
   ( cd "$M264" && "$SKILLS_BIN" overview --json --no-peer ) | grep -q '"worktrees"' \
     && ok "DEV-264 awf overview --json 含 worktrees 区块" \
     || bad "DEV-264 awf overview --json 缺 worktrees 区块"
+  if ( cd "$M264" && "$SKILLS_BIN" overview --json --no-peer ) | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if all(k in d for k in ("tasks","sessions","pools","worktrees","unmerged_branches","peer_tasks")) and isinstance(d["tasks"].get("review"), list) else 1)' 2>/dev/null; then
+    ok "DEV-264 awf overview --json 可被严格 JSON 解析且顶层键齐全"
+  else
+    bad "DEV-264 awf overview --json 不是合法 JSON 或缺顶层键"
+  fi
 else
   ok "DEV-264 未检测到 git，跳过 review/merge/overview 测试"
 fi

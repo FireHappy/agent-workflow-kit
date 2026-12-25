@@ -3617,7 +3617,7 @@ def deliver_reply(task: dict, status: str, detail: str) -> None:
     reply = task.get("reply")
     if not isinstance(reply, dict) or not reply.get("client") or not reply.get("session_id"):
         return
-    if status not in ("done", "error", "timeout"):
+    if status not in ("done", "error", "timeout") + GOVERNED_STATUSES:
         return
     sent = reply.get("sent_statuses")
     if not isinstance(sent, list):
@@ -4050,11 +4050,24 @@ def atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
-def update_receipt_anchor(path: Path, block: str) -> None:
-    """把回执写进锚点文件的 <!-- awf:receipt:start … --> 区块；没有区块就在文件尾追加。"""
+def update_receipt_anchor(path: Path, block: str, task_id: str = "") -> None:
+    """把回执写进锚点文件的 <!-- awf:receipt:start … --> 区块；没有区块就在文件尾追加。
+
+    传入 task_id 时只替换 `task=<task_id>` 的区块（同一锚点文件可放多个任务的回执）；
+    找不到匹配区块就追加，不覆盖别的任务。
+    """
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    start = text.find(RECEIPT_BEGIN)
-    end = text.find(RECEIPT_END)
+    start = end = -1
+    if task_id:
+        marker = "<!-- awf:receipt:start task=%s -->" % task_id
+        start = text.find(marker)
+        if start >= 0:
+            end = text.find(RECEIPT_END, start)
+        if end <= start:
+            start = end = -1
+    else:
+        start = text.find(RECEIPT_BEGIN)
+        end = text.find(RECEIPT_END)
     if start >= 0 and end > start:
         new_text = text[:start] + block + text[end + len(RECEIPT_END):]
     else:
@@ -4143,7 +4156,8 @@ def cmd_receipt(args) -> int:
         if not anchor_path.is_file():
             raise PeerError("锚点文件不存在：%s" % anchor_path)
         update_receipt_anchor(anchor_path, render_receipt_markdown(fresh_receipt, task["task_id"],
-                                                                  fresh_receipt.get("updated_at") or now_ms()))
+                                                                  fresh_receipt.get("updated_at") or now_ms()),
+                              task_id=task["task_id"])
     if args.json:
         print(json.dumps(fresh_receipt, ensure_ascii=False, indent=2))
     else:
@@ -4177,6 +4191,13 @@ def cmd_send(args) -> int:
     selected = None
     if args.worker and args.pool:
         raise PeerError("--worker 与 --pool 只能二选一：--worker 按 Worker 标题匹配，--pool 选项目级 [awf] 会话池")
+    if args.supersede:
+        old_sup = load_task(args.supersede)
+        old_status = old_sup.get("status")
+        if old_status in ("done", "error"):
+            raise PeerError("任务 %s 已完成（%s），无需取代" % (args.supersede, old_status))
+        if old_status in GOVERNED_STATUSES and old_status != "superseded":
+            raise PeerError("任务 %s 已 %s，不能再标 superseded" % (args.supersede, old_status))
     append_source = None
     if args.append:
         if not args.ticket:

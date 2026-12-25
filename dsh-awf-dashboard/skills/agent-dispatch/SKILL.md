@@ -208,7 +208,7 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 
 # 同任务补充（合并进原任务消息并重发，旧消息标 superseded，不再被等待误当新任务）
 "$DISPATCH/awf-peer" send --ticket DEV-014 --append "补充：只改 xxx，不动 yyy"
-"$DISPATCH/awf-peer" send --ticket DEV-014 --append --worker <名称> "补充内容"   # 目标缺省回退原任务 client/session
+"$DISPATCH/awf-peer" send --ticket DEV-014 --append "补充内容"   # 不加 --worker/--pool：复用原任务的目标会话
 
 # 替代旧任务（旧任务标 superseded，新任务取代；--supersede 传旧 task_id）
 "$DISPATCH/awf-peer" send --worker <名称> --supersede p-20261226-xxxxxx "按新版需求重做"
@@ -219,7 +219,7 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 "$DISPATCH/awf-peer" wait <task_id>            # 过期/取消/被取代立即返回并带治理标注
 ```
 
-- TTL 语法：`30s` / `10m` / `2h` / `1d`（可组合如 `1h30m`）；不传则不过期。任务 JSON 记 `ticket` / `ttl_seconds` / `expires_at`；状态 `cancelled` / `superseded` / `expired`。
+- TTL 语法：`30s` / `10m` / `2h` / `1d`（**单个数值+单位**；不支持 `1h30m` 这类组合写法）；不传则不过期。任务 JSON 记 `ticket` / `ttl_seconds` / `expires_at`；状态 `cancelled` / `superseded` / `expired`。
 - 任务 JSON 有 `governance_detail`（被谁取代 / 原因 / 过期时间），`status <task_id>` 与 `wait --json` 会给出；旧任务被取代时工具自动标注，不再当新任务执行。
 - 源消息文本不会被删改（保留可追溯）；`--append` 合并后 `message` = 旧正文 + 「补充 · 合并自 ...」段，`supersedes` 记旧消息 task_id。
 - 约定：同一票据只保留一个在途任务；新信息优先 `--append`，需求推翻旧任务才 `--supersede`，不做就 `cancel`。
@@ -253,7 +253,7 @@ printf '%s' "$PROMPT" | "$DISPATCH/codex-run" -C /path/to/repo --write
 ```
 
 - 字段：**目标项目任务 ID** / **分支 + worktree** / **commit** / **验证命令与输出** / **未验证点** / **能力边界**（`awf-peer receipt --template` 打印模板）。
-- 解析与锚点：`awf-peer receipt <task_id>` 从任务 `result` 文本抽取最后一个合法回执 JSON，写入任务 JSON 的 `receipt`；`--anchor <Manager 锚点任务文件>` 自动写/更新 `<!-- awf:receipt:start task=… -->` … `<!-- awf:receipt:end -->` 区块（无区块则追加，幂等）；`--json` 输出标准化回执 + `missing`。Manager 侧锚点（如 agent-manager 的 DEV-xxx 任务文件）据此自动更新，不以自由文本自述为准。
+- 解析与锚点：`awf-peer receipt <task_id>` 从任务 `result` 文本抽取最后一个合法回执 JSON，写入任务 JSON 的 `receipt`；`--anchor <Manager 锚点任务文件>` 自动写/更新 `<!-- awf:receipt:start task=… -->` … `<!-- awf:receipt:end -->` 区块（按 `task=` 匹配，一个锚点文件可放多个任务的回执；无区块则追加，幂等）；`--json` 输出标准化回执 + `missing`。Manager 侧锚点（如 agent-manager 的 DEV-xxx 任务文件）据此自动更新，不以自由文本自述为准。
 - 派发任务包必须要求 Worker 回执带全这六项；缺字段时 `awf-peer receipt --json` 的 `missing` 会列出。
 
 ## 禁止事项

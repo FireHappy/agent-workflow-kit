@@ -2869,6 +2869,22 @@ test('awf-peer: 消息治理 cancel / supersede / TTL 过期 + 结构化回执�
     await runPeer(['receipt', 'p-receipt', '--anchor', anchor], env, home)
     assert.equal((readFileSync(anchor, 'utf8').match(/awf:receipt:start/g) || []).length, 1)
 
+    // F9：锚点按 task= 匹配——别的任务区块不被覆盖，多块共存
+    const otherAnchor = join(home, 'anchor-other.md')
+    writeFileSync(otherAnchor, anchorText.replace('task=p-receipt', 'task=p-other'))
+    await runPeer(['receipt', 'p-receipt', '--anchor', otherAnchor], env, home)
+    const otherText = readFileSync(otherAnchor, 'utf8')
+    assert.match(otherText, /awf:receipt:start task=p-other/)
+    assert.equal((otherText.match(/awf:receipt:start task=p-receipt/g) || []).length, 1)
+
+    // F6：--supersede 对不可取代的旧任务在 dispatch 之前就报错，不产生孤儿任务
+    const badSup = await runPeer(
+      ['send', 'dsh:ses', 'x', '--project', '/tmp/proj', '--supersede', 'p-cancel', '--no-reply', '--json'],
+      env, home,
+    )
+    assert.equal(badSup.code, 1)
+    assert.match(badSup.stderr, /已 cancelled/)
+
     const templ = JSON.parse((await runPeer(['receipt', '--template'], env, home)).stdout)
     assert.ok('target_task_id' in templ && 'verification' in templ && 'capability_boundary' in templ)
   } finally {
