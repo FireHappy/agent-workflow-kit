@@ -8,12 +8,14 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
-| dev | DEV-264 | P1 | active | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
+| dev | DEV-264 | P1 | review | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板
 
-（无）
+| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
+|--------|--------|--------|------|-------|------|
+| dev | DEV-264 | P1 | review | lead | 流程优化第一批：评审冻结快照 / merge 串行化 / 消息治理 / awf overview / 结构化回执（agent-manager DEV-014） |
 
 ## 待处理
 
@@ -32,5 +34,5 @@
 | dev | DEV-262 | P1 | 并行 worktree 下任务号原子分配 + 重号校验门禁 | 2026-12-26 |
 | dev | DEV-251 | P1 | 骨架 1.6.1 版本号收口（agent-manager DEV-003 派发） | 2026-12-25 |
 
-*最后更新：2026-12-26 05:53*
+*最后更新：2026-12-26 05:59*
 <!-- awf:status:end -->
