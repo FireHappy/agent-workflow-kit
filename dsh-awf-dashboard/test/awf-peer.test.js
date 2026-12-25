@@ -1,7 +1,7 @@
 // awf-peer — 轻量跨客户端派发 CLI 的结构与端到端测试（模拟 OpenCode / DSH / Codex）
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, readFileSync, realpathSync, symlinkSync, utimesSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, readFileSync, realpathSync, symlinkSync, utimesSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -2898,8 +2898,15 @@ test('awf-peer: 消息治理 cancel / supersede / TTL 过期 + 结构化回执�
     assert.match(anchorText, /awf:receipt:start task=p-receipt/)
     assert.match(anchorText, /目标项目任务 ID \| DEV-264/)
     assert.match(anchorText, /abc1234/)
-    await runPeer(['receipt', 'p-receipt', '--anchor', anchor], env, home)
-    assert.equal((readFileSync(anchor, 'utf8').match(/awf:receipt:start/g) || []).length, 1)
+    const anchorBefore = readFileSync(anchor, 'utf8')
+    const anchorMtime = statSync(anchor).mtimeMs
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    const rec2 = await runPeer(['receipt', 'p-receipt', '--anchor', anchor], env, home)
+    assert.equal(rec2.code, 0, rec2.stderr)
+    assert.match(rec2.stdout, /锚点未变化/, '内容一致的回执重放必须幂等（F1：updated_at 跨秒不得变）')
+    assert.equal(readFileSync(anchor, 'utf8'), anchorBefore, '锚点区块不得重写')
+    assert.equal(statSync(anchor).mtimeMs, anchorMtime, '锚点文件 mtime 不得变化')
+    assert.equal((anchorBefore.match(/awf:receipt:start/g) || []).length, 1)
 
     // F9：锚点按 task= 匹配——别的任务区块不被覆盖，多块共存
     const otherAnchor = join(home, 'anchor-other.md')
@@ -3212,6 +3219,17 @@ test('DEV-267 awf-peer inbox：只列可行动项 / digest 聚合 / ack 已读',
     const other = await runPeer(['inbox', '--json', '--all', '--project', '/tmp/other'], env, home)
     assert.equal(other.code, 0, other.stderr)
     assert.equal(JSON.parse(other.stdout).total, 0)
+
+    // F5：--ack 只对收件箱里的可行动项生效；running 不进收件箱 → 报错，不静默记已读
+    const ackRunning = await runPeer(['inbox', '--ack', 'p-run'], env, home)
+    assert.equal(ackRunning.code, 1)
+    assert.match(ackRunning.stderr, /不在收件箱/)
+
+    // F2：needs_decision 显式标记可达：waiting 状态 + needs_decision=true → 进收件箱
+    mk({ task_id: 'p-flag', status: 'waiting', needs_decision: true })
+    const flagged = JSON.parse((await runPeer(['inbox', '--json'], env, home)).stdout)
+    assert.equal(flagged.total, 1)
+    assert.equal(flagged.items[0].class, 'needs_decision')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -3246,6 +3264,32 @@ test('DEV-267 ack 后同状态不再重复自动回传（ack-skip）', async () 
     const view = JSON.parse((await runPeer(['status', done.task_id, '--json'], env, fixture.project)).stdout)
     assert.equal(view.reply.acked_skip, 'done')
     assert.deepEqual(view.reply.sent_statuses || [], [])
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})
+
+test('DEV-267 --needs-decision 报告任务归 needs_decision，完成后仍保留到 ack（F2）', async () => {
+  const fixture = await makeFixture()
+  try {
+    const sent = await runPeer(
+      ['send', 'opencode:ses_test', '[阻塞] 等老板拍板', '--project', fixture.project,
+        '--needs-decision', '--no-reply', '--wait', '--timeout', '10', '--json'],
+      fixture.env, fixture.project,
+    )
+    assert.equal(sent.code, 0, sent.stderr)
+    const task = JSON.parse(sent.stdout)
+    assert.equal(task.needs_decision, true)
+    assert.equal(task.status, 'done')
+    const inbox = JSON.parse((await runPeer(['inbox', '--json'], fixture.env, fixture.project)).stdout)
+    const item = inbox.items.find((entry) => entry.task_id === task.task_id)
+    assert.ok(item, 'needs_decision 任务应在收件箱（done 后也保留）')
+    assert.equal(item.class, 'needs_decision')
+    const ack = await runPeer(['inbox', '--ack', task.task_id], fixture.env, fixture.project)
+    assert.equal(ack.code, 0, ack.stderr)
+    const after = JSON.parse((await runPeer(['inbox', '--json'], fixture.env, fixture.project)).stdout)
+    assert.ok(!after.items.some((entry) => entry.task_id === task.task_id))
   } finally {
     fixture.dshServer.close()
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })

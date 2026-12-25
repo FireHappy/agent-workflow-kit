@@ -1,4 +1,4 @@
-<!-- awf:begin v1 digest:7f88fca4 -->
+<!-- awf:begin v1 digest:b3d03e53 -->
 # agent-workflow-kit
 
 生成、安装与校验 agent 工作流框架的脚手架（任务账本 / 流程规范 / 根入口）
@@ -62,7 +62,7 @@
 - 评审冻结快照（DEV-264）：`awf review-baseline <ID>` 记录 `评审基线` SHA（进 review 前必须 commit）；`awf check` 拦截 review 任务 dirty / 缺基线 / 基线后非账本改动；reviewer 只读该 SHA，修复后 old→new delta 复审
 - 合入串行化（DEV-264）：`awf merge <分支> --task <ID> --worktree <path>` —— merge 锁（git common dir lease）→ rebase → `merge --ff-only` → 主分支复跑 gate → 清理 worktree/分支（失败回滚）
 - 一屏总览（DEV-264）：`awf overview [--json]` —— current/review/blocked 任务、各客户端会话 + ctx%、池用量、worktree/未合并分支、超时/待回执、待拍板
-- 通知降噪（DEV-267）：`awf-peer inbox [--json]` 只收可行动项（最终回执 / 失败 / 超时 / 需决策），`--digest` 聚合、`--ack` 后同状态不再回传；普通状态用 `awf overview` / `awf-peer status <id> --json` 拉取，账本 gate 看 `awf inbox`
+- 通知降噪（DEV-267）：`awf-peer inbox [--json]` 只收可行动项（最终回执 / 失败 / 超时 / `--needs-decision` 显式标记的需决策），`--digest` 聚合、`--ack` 后同状态不再回传；普通状态用 `awf overview` / `awf-peer status <id> --json` 拉取，账本 gate 看 `awf inbox`
 - 复核者自选（DEV-265）：独立复核由实现 Worker 自己发起并指定独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求 / 跨任务对照时协调交叉复核；复核记录写明复核者（子 agent 名称 / 会话 ID）与 `评审基线` SHA
 
 ## 并行

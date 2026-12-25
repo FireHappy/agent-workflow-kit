@@ -3560,7 +3560,7 @@ def send_task(client: str, task: dict, message: str) -> None:
 
 def dispatch(client: str, session_id: str, project: str, message: str,
              title: Optional[str] = None, ticket: Optional[str] = None,
-             ttl_seconds: Optional[int] = None) -> dict:
+             ttl_seconds: Optional[int] = None, needs_decision: bool = False) -> dict:
     if client not in CLIENTS:
         raise PeerError(f"不支持的客户端：{client}（可选：{', '.join(CLIENTS)}）")
     if title is not None:
@@ -3590,6 +3590,9 @@ def dispatch(client: str, session_id: str, project: str, message: str,
     if ttl_seconds:
         task["ttl_seconds"] = int(ttl_seconds)
         task["expires_at"] = int(task.get("created_at") or now_ms()) + int(ttl_seconds) * 1000
+    if needs_decision:
+        # DEV-267 F2：显式标记阻塞/需决策（[阻塞] 报告 / 等老板拍板），收件箱归 needs_decision
+        task["needs_decision"] = True
     outgoing = with_governance_footer(task, message)
     if client == "opencode":
         opencode_send(task, outgoing)
@@ -3813,7 +3816,7 @@ def deliver_reply(task: dict, status: str, detail: str) -> None:
         sent = []
     if status in sent:
         return
-    if inbox_acked(task):
+    if inbox_acked(task, status=status):
         # DEV-267：Manager 已读/已处理这个状态 → 不再重复回传提醒
         reply["acked_skip"] = status
         reply["acked_skip_at"] = now_ms()
@@ -4128,6 +4131,11 @@ def normalize_receipt(raw: dict) -> dict:
     return receipt
 
 
+def _receipt_signature(receipt: dict) -> str:
+    """回执内容签名（忽略 updated_at / task_id / source 等易变字段）——幂等比较用。"""
+    return json.dumps(normalize_receipt(receipt), sort_keys=True, ensure_ascii=False)
+
+
 def receipt_missing(receipt: dict) -> list:
     missing = []
     for key in RECEIPT_REQUIRED:
@@ -4335,13 +4343,19 @@ def cmd_receipt(args) -> int:
     task = load_task(args.task_id)
     receipt = task.get("receipt") if isinstance(task.get("receipt"), dict) else None
     parsed = extract_receipt(task.get("result") or "")
+    changed = False
     if parsed is not None:
-        receipt = normalize_receipt(parsed)
-        receipt["updated_at"] = now_ms()
-        receipt["task_id"] = task["task_id"]
-        receipt["source"] = "result"
-        task["receipt"] = receipt
-        save_task(task)
+        parsed_receipt = normalize_receipt(parsed)
+        if receipt is not None and _receipt_signature(receipt) == _receipt_signature(parsed_receipt):
+            # DEV-267 F1：内容一致时保留旧 updated_at（否则跨秒重跑每秒都重写锚点）
+            pass
+        else:
+            parsed_receipt["updated_at"] = now_ms()
+            parsed_receipt["task_id"] = task["task_id"]
+            parsed_receipt["source"] = "result"
+            task["receipt"] = parsed_receipt
+            receipt = parsed_receipt
+            changed = True
     elif receipt is None:
         raise PeerError("任务 %s 的结果里没有可解析的结构化回执 JSON；可用 `awf-peer receipt --template` 看模板"
                         % task["task_id"])
@@ -4349,8 +4363,9 @@ def cmd_receipt(args) -> int:
     fresh_receipt["updated_at"] = receipt.get("updated_at")
     fresh_receipt["task_id"] = task["task_id"]
     fresh_receipt["source"] = receipt.get("source") or "stored"
-    task["receipt"] = fresh_receipt
-    save_task(task)
+    if changed or not isinstance(task.get("receipt"), dict) or task.get("receipt") != fresh_receipt:
+        task["receipt"] = fresh_receipt
+        save_task(task)
     anchor_path = None
     anchor_changed = False
     if args.anchor:
@@ -4503,7 +4518,8 @@ def cmd_send(args) -> int:
                     session_id = str(chosen["session_id"])
                     ensure_title_target_allowed(args, client, session_id)
                     task = dispatch(client, session_id, project, message, pool_title,
-                                    ticket=args.ticket, ttl_seconds=ttl_seconds)
+                                    ticket=args.ticket, ttl_seconds=ttl_seconds,
+                                    needs_decision=bool(getattr(args, "needs_decision", False)))
                     claim_mode = "running"
                     running_now = pool_running_now(client, project, session_id)
                     if running_now:
@@ -4544,7 +4560,8 @@ def cmd_send(args) -> int:
             time.sleep(2.0)
     else:
         task = dispatch(client, session_id, project, message, args.title,
-                        ticket=args.ticket, ttl_seconds=ttl_seconds)
+                        ticket=args.ticket, ttl_seconds=ttl_seconds,
+                        needs_decision=bool(getattr(args, "needs_decision", False)))
     reply_target = None
     if not args.no_reply:
         try:
@@ -4724,9 +4741,30 @@ def save_inbox_ack(store: dict) -> None:
     atomic_write_json(inbox_ack_path(), store)
 
 
+@contextmanager
+def inbox_ack_lock():
+    """串行化 inbox-ack.json 的读改写：多个 Manager 会话并发 ack 不丢。"""
+    lock_path = Path(str(inbox_ack_path()) + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def inbox_class(task: dict) -> Optional[str]:
     """只把「可行动项」分出来；运行中/已取消/被取代/过期不进收件箱（走 overview / task JSON 拉）。"""
     status = str(task.get("status") or "")
+    if status in ("cancelled", "superseded", "expired"):
+        return None  # 作废/被取代/过期的任务即使标过 needs_decision 也不再打扰
+    if task.get("needs_decision"):
+        # 显式标记的阻塞/需决策（[阻塞] 报告、等老板拍板）：完成后仍列，直到 --ack
+        return "needs_decision"
     if status == "done":
         return "final_receipt"
     if status == "error":
@@ -4738,11 +4776,16 @@ def inbox_class(task: dict) -> Optional[str]:
     return None
 
 
-def inbox_acked(task: dict, store: Optional[dict] = None) -> bool:
-    """已读/已处理（同一状态下 ack）→ 不再进收件箱、也不再重复自动回传。"""
+def inbox_acked(task: dict, store: Optional[dict] = None, status: Optional[str] = None) -> bool:
+    """已读/已处理（同一状态下 ack）→ 不再进收件箱、也不再重复自动回传。
+
+    status 可显式传入被投递的状态（deliver_reply 里 task["status"] 可能还没写回，
+    不能拿它当比较对象）。
+    """
     ack = store if isinstance(store, dict) else load_inbox_ack()
     entry = ack.get(str(task.get("task_id") or ""))
-    return isinstance(entry, dict) and entry.get("status") == task.get("status")
+    want = status if status is not None else task.get("status")
+    return isinstance(entry, dict) and entry.get("status") == want
 
 
 def inbox_item(task: dict) -> dict:
@@ -4813,18 +4856,25 @@ def render_inbox_digest(items: list) -> str:
 
 
 def cmd_inbox(args) -> int:
-    store = load_inbox_ack()
     if args.ack or args.ack_all:
-        ids = list(args.ack or [])
+        targets = {}
         if args.ack_all:
-            ids.extend(item["task_id"] for item in inbox_items(
-                project=args.project, session=args.session, include_acked=False))
-        acked = []
-        for task_id in dict.fromkeys(ids):
+            for item in inbox_items(project=args.project, session=args.session, include_acked=False):
+                # 用快照里的 status 落 ack：ack 之前状态又变了也不能按新状态永久隐藏（TOCTOU）
+                targets[item["task_id"]] = item.get("status")
+        for task_id in (args.ack or []):
             task = load_task(task_id)
-            store[task_id] = {"status": task.get("status"), "at": now_ms()}
-            acked.append(task_id)
-        save_inbox_ack(store)
+            if not inbox_class(task):
+                raise PeerError(
+                    "任务 %s 当前状态 %s 不在收件箱（不是可行动项），无需 ack"
+                    % (task_id, task.get("status")))
+            targets[task_id] = task.get("status")
+        with inbox_ack_lock():
+            store = load_inbox_ack()
+            for task_id, status in targets.items():
+                store[task_id] = {"status": status, "at": now_ms()}
+            save_inbox_ack(store)
+        acked = list(targets)
         if args.json:
             print(json.dumps({"acked": acked}, ensure_ascii=False, indent=2))
         else:
@@ -4903,6 +4953,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--report", action="store_true",
                         help="Worker/Trigger 向 Manager 项目回报（不是派发）：--project 必须指向 worker_role: manager 的项目；"
                              "非 manager 角色的其它 send 会被角色校验拒绝（DEV-263）")
+    p_send.add_argument("--needs-decision", action="store_true",
+                        help="标记为阻塞/需决策（[阻塞] 报告 / 等老板拍板）：收件箱归 needs_decision，"
+                             "完成后也保留到显式 --ack")
     p_send.add_argument("--title", help="仅 --worker / --pool 向 Worker 派发时更新会话标题；回执/回复不得传")
     p_send.add_argument("--ticket", help="票据/目标项目任务号（如 DEV-264）：同票据在途去重，status 与回执展示")
     p_send.add_argument("--ttl", help="任务存活秒数，或 30s / 10m / 2h / 1d；到期未完成自动标 expired")

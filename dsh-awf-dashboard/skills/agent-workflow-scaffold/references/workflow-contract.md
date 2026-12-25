@@ -103,8 +103,8 @@
 ### 回执 / 通知降噪（Manager 只收可行动项，DEV-267）
 
 - **同类通知聚合**：`awf-peer inbox --digest` 按项目 / 类别把待处理项合成一条可发摘要（最终回执 / 失败 / 超时 / 需决策）；不要逐条事件、每条协调消息或每个 timeout 向 Manager 推送。
-- **Manager 收件箱只留可行动项**：`awf-peer inbox [--json]` 仅列 `final_receipt` / `failure` / `timeout` / `needs_decision`；`running / cancelled / superseded / expired` 等普通状态去 `awf overview [--json]` 或 `awf-peer status <id> --json` **拉取**。账本 gate（review / verify / handoff / blocked）看 `awf inbox`。
-- **去重与已读**：同任务同状态只列一次；`awf-peer inbox --ack <task_id>` / `--ack-all` 记已读/已处理（存 `~/.agents/.awf-peer/inbox-ack.json`），之后默认隐藏且同状态不再自动回传（`reply.acked_skip`）；被取代 / 过期消息不再重复投递。
+- **Manager 收件箱只留可行动项**：`awf-peer inbox [--json]` 仅列 `final_receipt` / `failure` / `timeout` / `needs_decision`；`needs_decision` 来自 `blocked` 或 `awf-peer send --report --needs-decision` 显式标记（完成后仍列到 `--ack`）；`running / cancelled / superseded / expired` 等普通状态去 `awf overview [--json]` 或 `awf-peer status <id> --json` **拉取**。账本 gate（review / verify / handoff / blocked）看 `awf inbox`。
+- **去重与已读**：同任务同状态只列一次；`awf-peer inbox --ack <task_id>` / `--ack-all` 记已读/已处理（存 `~/.agents/.awf-peer/inbox-ack.json`），之后默认隐藏且同状态不再自动回传（`reply.acked_skip`）；被取代 / 过期消息不再重复投递。`--ack` 只对可行动项生效（running 等会报错），`--ack-all` 按快照 status 落 ack（状态再变会重新出现）。
 - **锚点只在关键状态变化时更新**：`awf-peer receipt <id> --anchor <票据文件>` 内容一致时不重写（输出「锚点未变化」）；只在最终完成回执、阻塞需决策、失败/超时需处理、验收 gate 时更新 Manager 账本锚点，不因每条回执新建 Manager 任务。
 
 ## 角色协议（worker_role，DEV-263）
