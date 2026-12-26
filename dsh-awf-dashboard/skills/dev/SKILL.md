@@ -106,7 +106,8 @@ metrics: trigger_rate, adherence_rate, rework_rate, verification_rate, user_remi
 - 进入 `review` 前**必须 commit** 到任务分支（WIP commit 可），并 `awf review-baseline <ID>` 记录 `评审基线` = 冻结 SHA（`awf check` 校验：有基线、是 HEAD 祖先、工作区干净、基线后仅 `agent-workflow/` 账本改动）；随后 commit 这次账本改动。
 - reviewer **只读该 SHA**（`git show <sha>:<path>` / `git diff <sha>~1 <sha>`），不读工作区；复核结论写明所审基线。**复核者由实现 Worker 自己发起并指定**为独立复核子 agent / 会话（非实现者、只读、独立重跑）；Manager 不指派复核者、只验收，仅在 Worker 请求或跨任务对照时协调交叉复核。复核记录写明 **复核者（子 agent 名称 / 会话 ID）** 与 `评审基线` SHA。
 - 修复 commit 后重记新基线，复审只看 `git diff <旧基线>..<新基线> -- . ':!agent-workflow'` 的 old→new delta 并重跑验证。
-- 细则见 `agent-workflow-scaffold/references/workflow-contract.md`「评审冻结快照」。
+- **结构化复核记录（DEV-269 强制）**：`状态=review` / `done` 的任务文件里必须有 `<!-- awf:review:begin -->` … `<!-- awf:review:end -->` 包裹的 JSON 复核块（`reviewer{type,name,session_id}` / `implementer` / `baseline` / `reviewed_sha` / `final_sha` / `verdict` / `time` / `checks[{cmd,exit,summary}]` / `findings`；第 2 轮起 `delta{from,to}`），`awf check` 与 `awf verify` 都会校验，缺/矛盾/只写「已复核」→ `FAIL  <type> [<ID>] ...`。查看：`awf review-record <ID>`（`--json` 门禁结果，`--template` 打印模板）。生效日 2026-12-27，早于此日完成的历史 done 任务豁免。
+- 细则见 `agent-workflow-scaffold/references/workflow-contract.md`「评审冻结快照」与「强制复核证据门禁（DEV-269）」。
 
 ### 0.2 验证设备加锁（单机串行，强制）
 
@@ -266,6 +267,7 @@ $LOCK selftest                                     # 自检 14 项（临时 DSH_
 - [ ] 收工三步：改正文 → `awf log` 记一条 → 回读末行；归档前完成最后一条记录（归档后只读）
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
 - [ ] 复核者由实现 Worker 自己指定（独立复核子 agent / 会话，非实现者、只读、独立重跑）；Manager 不指派、只验收；复核记录写明 复核者（子 agent 名称 / 会话 ID）与 评审基线 SHA
+- [ ] 结构化复核 JSON 块已落账并通过 `awf review-record <ID> --json`（`ok:true`）：reviewer 非实现者 / verdict PASS / checks 独立重跑 / blocking findings 闭环 / 第 2 轮起 delta 齐全
 - [ ] 写「已完成/已归档」前过落地证据门：逐目标核对磁盘/仓库实况，不达标写「待确认」或置 blocked
 - [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 记录 skill-event（complete/friction）→ 本地 commit（禁 push）
 

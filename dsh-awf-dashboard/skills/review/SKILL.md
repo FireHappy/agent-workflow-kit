@@ -54,7 +54,7 @@ metrics: trigger_rate, adherence_rate, finding_rate, escaped_defect_rate, user_r
 进入复核前先确认该任务已有 `### Verification` 记录且最近一条为 `PASS`：
 
 ```sh
-~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>   # 复核者独立重跑，不要只看实现者自述
+~/.agents/skills/agent-workflow-scaffold/bin/awf verify <ID>   # 复核者独立重跑；状态=review 且缺有效结构化复核记录时此命令会 FAIL（门禁）——先直接重跑验证命令，复核记录落账（PASS）后它也通过
 ```
 
 **复核者由实现 Worker 自己发起并指定（Manager 不指派）**：实现 Worker 发起独立复核子 agent / 会话（非实现者、只读、独立重跑验证）作为复核者；Manager 不指派复核者、只验收复核回执，仅在 Worker 请求或跨任务对照时协调交叉复核。复核记录必须写明**复核者（子 agent 名称 / 会话 ID）**与所审 `评审基线` SHA。
@@ -70,6 +70,18 @@ git -C <worktree> show <基线>:<path>          # 只看冻结内容
 复核结论写清所审 `评审基线` SHA。修复后复审做 **old→new delta**：`git -C <worktree> diff <旧基线>..<新基线> -- . ':!agent-workflow'` + 重跑 `awf verify`，结论写 `复审 delta`（新基线用 `awf review-baseline <ID>` 重新记录）。
 
 对「已完成 / 已升级 / 已发布 / 已合并」类声明，复核者还要按 `dev` 技能 6.0「落地证据门」独立核对磁盘（文件版本/mtime、`git log`、产物存在性），不接受只有命令返回或实现者自述。
+
+**结构化复核记录（DEV-269 强制）**：`状态=review` / `done` 必须有机器可读的复核记录，否则 `awf check` / `awf verify` 直接 FAIL（`FAIL  <type> [<ID>] ...`）。每个复核回合在任务文件里追加：
+
+````markdown
+<!-- awf:review:begin -->
+```json
+{...}
+```
+<!-- awf:review:end -->
+````
+
+字段与模板见 `workflow-contract.md`「强制复核证据门禁（DEV-269）」；`awf review-record <ID>` 查看（`--json` 程序化、`--template` 打印模板）。至少写：`reviewer{type,name,session_id}`（不得等于 Owner/实现者）、`implementer`、`baseline`（=任务 `评审基线`）、`reviewed_sha`（=baseline）、`final_sha`（复核通过时 HEAD，之后无非账本改动）、`verdict: PASS`、`time`、`checks[{cmd,exit,summary}]`（独立重跑，PASS 轮 exit 全 0）、`findings`（blocking 必须闭环）；第 2 轮起 `delta{from,to}`（old→new 复审）。自由文本「已复核」不算证据。
 
 判定：**通过 → 归档（done）**；**需修改 → 状态改回 `active` 并写明 findings**。
 
@@ -109,7 +121,7 @@ git -C <worktree> show <基线>:<path>          # 只看冻结内容
 
 ## Step 3：结论
 
-复核记录（任务 `### 复核结论` 或 `memory/cache/review_*.md`）**必须写明**：**复核者**（独立复核子 agent 名称 / 会话 ID，由实现 Worker 指定、非实现者）· **评审基线** SHA（复审 delta 写旧 → 新 SHA + 新基线）· verdict · 独立重跑的命令与输出摘要。不得只写「已复核」。
+复核记录（任务 `### 复核结论` 或 `memory/cache/review_*.md`）**必须写明**：**复核者**（独立复核子 agent 名称 / 会话 ID，由实现 Worker 指定、非实现者）· **评审基线** SHA（复审 delta 写旧 → 新 SHA + 新基线）· verdict · 独立重跑的命令与输出摘要；同时在任务文件追加上述**结构化 JSON 复核块**（`awf check` / `awf verify` 门禁依赖它，自由文本不能替代）。不得只写「已复核」。
 
 必须二选一：
 
@@ -135,6 +147,7 @@ review 本身不替代来源任务的归档与提交动作。
 - [ ] 验证命令实际执行（compile/test），命令不可用写明 `验证阻塞：<原因>` 并置 blocked
 - [ ] 只读 `评审基线` SHA 复核；复审看 old→new delta 并重跑验证；结论写明基线 SHA
 - [ ] 复核记录写明复核者（独立复核子 agent 名称 / 会话 ID，由实现 Worker 指定、非实现者）与评审基线 SHA；复审 delta 写旧 → 新 SHA；Manager 不指派复核者、只验收
+- [ ] 任务文件有结构化复核 JSON 块（`awf review-record <ID> --json` → `ok:true`）：reviewer 非实现者、verdict PASS、checks 独立重跑、blocking findings 闭环、旧→新 delta 齐全
 - [ ] 收尾：归档（补完成日期）→ 沉淀可复用结论到 memory/history、可复用脚本收敛到项目本地技能 → check_workflow.sh 通过 → awf status → 本地 commit（禁 push）
 
 ## 禁止事项

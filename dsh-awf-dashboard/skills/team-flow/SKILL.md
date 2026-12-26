@@ -161,6 +161,7 @@ git diff --check
 - reviewer 只读该 SHA（`git show <sha>:<path>`），不读未提交工作区；可在同一 worktree 内独立重跑验证，但结论对应 `评审基线`。
 - 修复后旧→新 delta 复审：`git diff <旧基线>..<新基线> -- . ':!agent-workflow'` + 重跑验证，写 `复审 delta`。
 - 合入串行：`awf merge` 内建 merge 锁；队长确认没有并发改主分支指针，不要多人同时 `git merge`。
+- **结构化复核记录（DEV-269 强制）**：`状态=review` / `done` 的任务文件要有 `<!-- awf:review:begin -->` … `<!-- awf:review:end -->` 包裹的 JSON 复核块（reviewer{type,name,session_id} / implementer / baseline / reviewed_sha / final_sha / verdict / time / checks[{cmd,exit,summary}] / findings；第 2 轮起 delta{from,to}）；`awf check` / `awf verify` 会校验，缺失/矛盾/只写「已复核」→ FAIL。查看 `awf review-record <ID> [--json]`，模板 `--template`。
 
 ### A 类的复核要增量
 
@@ -242,7 +243,7 @@ t1 实现：kind=implementation
   acceptance: <可判定的结果>
 
 t2 复核：kind=review，deps=t1，reviewedTaskId=t1
-  要求：独立重跑 verify；输出 verdict + findings + 复核者（子 agent/会话 ID）+ 评审基线 SHA
+  要求：独立重跑 verify；输出 verdict + findings + 复核者（子 agent/会话 ID）+ 评审基线 SHA；并在任务文件追加结构化复核 JSON 块（awf:review:begin/end，字段见 workflow-contract「强制复核证据门禁」）
 
 队长：建队前登记 <type>-xxx；收尾归档 → check → status → commit
 ```

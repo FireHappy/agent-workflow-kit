@@ -4,4 +4,4 @@
 
 | ID | 优先级 | 状态 | Owner | 标题 |
 |----|--------|------|-------|------|
-| DEV-269 | P1 | active | lead | 强制复核证据门禁：结构化复核记录 + awf check/verify 门禁 + Manager 监督 |
+| DEV-269 | P1 | review | lead | 强制复核证据门禁：结构化复核记录 + awf check/verify 门禁 + Manager 监督 |

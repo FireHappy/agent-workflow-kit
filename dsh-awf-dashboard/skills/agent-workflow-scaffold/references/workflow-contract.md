@@ -70,6 +70,58 @@
 - 独立重跑：<命令> → <输出摘要>
 ```
 
+## 强制复核证据门禁（DEV-269，结构化复核记录）
+
+> 门禁自 `2026-12-27` 起对 `状态=review` / `done` 强制，`awf check` 与 `awf verify` 都会校验；
+> 完成日期早于生效日的历史 done 任务豁免（无结构化记录）；`状态=review` 一律不豁免。
+> 生效日可用环境变量 `AWF_REVIEW_EVIDENCE_SINCE=YYYY-MM-DD` 覆盖（测试用）；非 git 仓库不适用。
+> 自由文本「已复核」不算复核证据：Manager 验收**必须抽查** `awf review-record <ID> --json`
+> 与复核记录里的 baseline SHA / 复核者 / 独立重跑输出，不能只信实现者或 Manager 回执自述。
+
+每轮复核在任务文件里放一块机器可读 JSON（多轮修复按时间顺序追加）：
+
+````text
+<!-- awf:review:begin -->
+```json
+{...}
+```
+<!-- awf:review:end -->
+````
+
+字段（`awf review-record --template` 可直接打印模板）：
+
+| 字段 | 说明 |
+|------|------|
+| `reviewer` | `{"type":"subagent\|session","name":"...","session_id":"..."}`；`name` / `session_id` 至少一个且必须能识别到具体复核者；不得等于任务 `Owner` 或 `implementer` |
+| `implementer` | 实现者（必须与任务 `Owner` 一致） |
+| `baseline` | 本轮复核所读的冻结 `评审基线` commit SHA（必须等于任务 `评审基线` 字段） |
+| `reviewed_sha` | reviewer 实际读的 SHA，必须等于 `baseline` |
+| `final_sha` | 复核通过时的 HEAD SHA（`baseline` 的后继；其后再无非账本改动） |
+| `verdict` | `PASS` / `需修改`；最新一轮必须是 PASS |
+| `time` | 复核时间（ISO 时间） |
+| `checks` | 复核者**独立重跑**的命令：`[{"cmd":"...","exit":0,"summary":"..."}]`；每项要有 cmd / 数字 exit / 输出摘要，PASS 轮 exit 必须为 0 |
+| `findings` | `[{"id":"F1","severity":"blocking\|nonblocking","status":"open\|fixed\|closed","note":"..."}]`；PASS 轮 blocking 必须闭环 |
+| `delta` | 第 2 轮起必填：`{"from":"<上一轮 baseline>","to":"<本轮 baseline>"}`（old→new delta 复审） |
+
+```sh
+awf review-record <ID>            # 人类可读：轮次 / verdict / reviewer / baseline / checks / findings
+awf review-record <ID> --json     # 结构化（含门禁 ok + errors）
+awf review-record --template      # JSON 模板 + 放置说明
+```
+
+- **门禁规则**：`状态=review` / `done` 缺结构化记录、JSON 非法、reviewer 类型或标识缺失、
+  reviewer == 实现者、最新 verdict 非 PASS、blocking finding 未闭环、缺 checks、baseline 与
+  `评审基线` 字段或 `reviewed_sha` 不一致、reviewed/final SHA 无法解析或相对 HEAD 有未复审
+  的非账本改动、多轮无 delta 复审 → 明确 `FAIL  <type> [<ID>] ...` 并给修复提示。
+- **进入 review 的顺序**：状态=active 时 `awf verify` PASS → commit → `awf review-baseline` →
+  commit 账本 → 状态改 `review` → 独立复核者读基线 SHA、独立重跑、写结构化复核记录并 commit。
+  状态=review 且缺有效复核记录期间 `awf check` / `awf verify` FAIL 属预期，直到 PASS 记录落账。
+- **修复回合**：`状态=review` 改回 `active` → 修复 → `awf verify` PASS → 新基线 →
+  `awf review-baseline <ID>` → 复审 old→new delta → 在下一块 JSON 写 `delta` 与新的
+  baseline / final_sha / checks。旧基线记录保留，不被覆盖。
+- **概览**：`awf overview [--json]` 每个 current 任务带 `review_evidence`（rounds / verdict /
+  reviewer / baseline / time），文本一行显示；review 任务无记录会标「⚠ 无结构化复核记录」。
+
 ## 合入串行化：同一时间只允许一个分支合入主分支
 
 主分支指针（kit 是 `dev`，多数项目 `main`）同一时间只能被一个会话推进：并发 `git merge` 会竞态 / 丢提交 / 半合入。验证 + 独立复核 PASS 后**用 `awf merge` 串行合入**（无需等老板 / Manager 再次确认）：

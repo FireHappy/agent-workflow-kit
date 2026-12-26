@@ -246,6 +246,12 @@ awf — agent workflow framework
       awf check 对状态=review 的任务校验该 SHA（可解析、HEAD 祖先、工作区干净、
       基线后仅账本改动）。reviewer 只读该 SHA；修复后用新基线做 old→new delta 复审。
 
+  awf review-record [<ID>] [--json] [--template]
+      结构化复核记录（DEV-269）：展示/解析任务里的 <!-- awf:review:begin --> JSON 区块
+      （reviewer 类型+名称/会话、评审基线、verdict、独立重跑证据、findings、delta 复审）。
+      状态=review/done 缺有效 PASS 复核记录时 awf check / awf verify 直接 FAIL；
+      --template 打印 JSON 模板，--json 输出结构化结果。
+
   awf merge <branch> [--task ID] [--worktree PATH] [--gate "命令"] [--wait 秒] [--json]
       串行合入：merge 锁（git common dir lease）→ rebase → ff merge → 主分支复跑 gate
       （默认任务 验证 字段 / check_workflow.sh + smoke）→ 清理 worktree 与分支；
@@ -1923,6 +1929,14 @@ agent-workflow/tasks/docs/done/README.md
   fi
   printf '%s\n' "$out" | grep -v '^$' || true
 
+
+  # DEV-269：结构化复核记录门禁（状态=review / done；reviewer 独立 / verdict / delta / 证据）
+  out="$(review_evidence_py || true)"
+  if printf '%s' "$out" | grep -q 'FAIL'; then
+    fails=$((fails + $(printf '%s\n' "$out" | grep -c '^FAIL' || true)))
+  fi
+  printf '%s\n' "$out" | grep -v '^$' || true
+
   # DEV-246：统一任务入口与技能生命周期元数据
   out="$(check_route_records || true)"
   if printf '%s' "$out" | grep -q 'FAIL'; then
@@ -3161,6 +3175,15 @@ cmd_verify() {
   if [ "$rc" -eq 0 ] && [ "$verdict" = "PASS" ]; then
     say "提示：改 review 前先 commit 并 awf review-baseline ${id} 冻结评审基线（reviewer 只读该 SHA）"
   fi
+  # DEV-269：状态=review 的验证必须同时过「复核证据门禁」
+  if [ "$rc" -eq 0 ] && [ "$verdict" = "PASS" ] && [ "$(task_field "$f" 状态)" = "review" ]; then
+    local evout
+    if ! evout="$(review_evidence_py --file "$f")"; then
+      printf '%s\n' "$evout" | grep -v '^$' || true
+      say "校验结果：FAIL（复核证据门禁未通过：缺结构化复核记录 / reviewer 非独立 / verdict 非 PASS / 修复后无 delta 复审等）"
+      return 1
+    fi
+  fi
   [ "$rc" -eq 0 ] || say "下一步：修复后重跑 awf verify ${id}；review 前必须有 PASS 记录"
   return "$rc"
 }
@@ -3457,6 +3480,472 @@ cmd_validate() {
   say "发现 $VAL_FAILS 处问题（只读体检：未修改任何文件；索引类问题请运行 awf status 重生成）"
   return 1
 }
+
+# ---------------------------------------------------------------- 结构化复核记录 / 复核证据门禁（DEV-269）
+
+review_record_usage() {
+  cat <<'EOF'
+用法：awf review-record [<任务ID>] [--json] [--template]
+
+结构化复核记录（DEV-269）：解析并展示任务文件里的
+  <!-- awf:review:begin --> ```json {...} ``` <!-- awf:review:end -->
+区块——reviewer 类型/名称或会话 ID、评审基线 SHA、verdict、复核者独立重跑的命令与
+输出摘要、findings（阻塞/非阻塞 + 是否闭环）、修复后 old→new delta 复审。
+  --json      输出 {ok, since, tasks:[...]}（含证据门禁 errors）
+  --template  打印可直接填写的 JSON 模板
+状态=review / done 的任务缺有效 PASS 复核记录时，awf check 与 awf verify 直接 FAIL。
+（历史遗留 done 任务按完成日期早于门禁生效日豁免，详见 workflow-contract。）
+EOF
+}
+
+review_evidence_py() {
+  PYTHONIOENCODING=utf-8 python3 - "$@" <<'AWF_REVIEW_PY'
+# -*- coding: utf-8 -*-
+"""DEV-269 结构化复核记录（review evidence）解析 + 门禁。
+从任务文件的 <!-- awf:review:begin --> ... <!-- awf:review:end --> 区块读取 JSON 记录。
+"""
+import os
+import re
+import sys
+import json
+import glob
+import subprocess
+
+SINCE = os.environ.get("AWF_REVIEW_EVIDENCE_SINCE", "2026-12-27")
+AS_JSON = "--json" in sys.argv
+DISPLAY = "--display" in sys.argv
+FILE = None
+if "--file" in sys.argv:
+    i = sys.argv.index("--file")
+    FILE = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+
+BLOCK_RE = re.compile(r"<!--\s*awf:review:begin\s*-->(.*?)<!--\s*awf:review:end\s*-->", re.S)
+FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.S)
+HEX_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+PASS_VERDICTS = ("PASS",)
+OTHER_VERDICTS = ("需修改",)
+FIXED_STATUS = ("fixed", "closed", "resolved")
+
+
+def _git(*args):
+    p = subprocess.run(["git"] + list(args), capture_output=True, text=True)
+    return p.returncode, (p.stdout or "")
+
+
+def toplevel():
+    rc, out = _git("rev-parse", "--show-toplevel")
+    return out.strip() if rc == 0 and out.strip() else os.getcwd()
+
+
+ROOT = toplevel()
+
+
+def commit_of(sha):
+    if not isinstance(sha, str):
+        return None
+    s = sha.strip()
+    if not HEX_RE.match(s):
+        return None
+    rc, out = _git("rev-parse", "--verify", "--quiet", s + "^{commit}")
+    return out.strip() if rc == 0 and out.strip() else None
+
+
+def is_ancestor(a, b):
+    rc, _ = _git("merge-base", "--is-ancestor", a, b)
+    return rc == 0
+
+
+def changed_files(a, b):
+    rc, out = _git("diff", "--name-only", a, b)
+    if rc != 0:
+        return None
+    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+
+
+def nonledger(files):
+    return [f for f in (files or []) if not f.startswith("agent-workflow/")]
+
+
+def read_fields(text):
+    fields = {}
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            continue
+        parts = [p.strip() for p in line.strip().strip("|").split("|")]
+        if len(parts) >= 2 and parts[0] not in ("字段", "") and not set(parts[0]) <= set("-: "):
+            fields[parts[0]] = parts[1]
+    return fields
+
+
+def parse_blocks(text):
+    docs = []
+    errs = []
+    for m in BLOCK_RE.finditer(text):
+        body = m.group(1).strip()
+        fence = FENCE_RE.search(body)
+        raw = fence.group(1) if fence else body
+        try:
+            obj = json.loads(raw)
+        except Exception as e:  # noqa
+            errs.append("复核记录 JSON 解析失败：%s" % str(e).splitlines()[0][:160])
+            continue
+        if not isinstance(obj, dict):
+            errs.append("复核记录 JSON 不是对象")
+            continue
+        docs.append(obj)
+    if "awf:review:begin" in text and not docs and not errs:
+        errs.append("复核记录区块为空或不是合法 JSON")
+    return docs, errs
+
+
+def _add(errs, hint, msg, fix="按 workflow-contract「结构化复核记录（DEV-269）」补全 JSON 块；awf review-record --template 可看模板"):
+    errs.append({"msg": msg, "hint": fix})
+    return errs
+
+
+def norm(s):
+    return str(s or "").strip().lower()
+
+
+def evaluate(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    fields = read_fields(text)
+    status = (fields.get("状态") or "").strip()
+    if status not in ("review", "done"):
+        return None
+    typ = path.replace("\\", "/").split("/tasks/")[1].split("/")[0]
+    tid = os.path.basename(path)[:-3]
+    owner = (fields.get("Owner") or "").strip()
+    field_base = (fields.get("评审基线") or "").strip()
+    records, errs = parse_blocks(text)
+    rec = {"type": typ, "id": tid, "file": path, "status": status,
+           "owner": owner, "baseline_field": field_base,
+           "records": records, "errors": errs}
+    if not records and not errs:
+        done_date = (fields.get("完成日期") or "").strip()
+        if status == "done" and (not done_date or done_date < SINCE):
+            rec["legacy_skip"] = True
+            rec["ok"] = True
+            return rec
+        hint = "在任务文件写 <!-- awf:review:begin --> JSON 块（含 reviewer / baseline / reviewed_sha / final_sha / verdict / time / checks / findings）；awf review-record --template 可看模板"
+        _add(errs, hint, "缺少结构化复核记录（状态=%s，reviewer / baseline / verdict / 独立重跑证据均为必填）" % status, hint)
+        rec["ok"] = False
+        return rec
+
+    n = len(records)
+    prev_base = None
+    for i, r in enumerate(records):
+        no = i + 1
+        if not isinstance(r, dict):
+            _add(errs, "", "第 %d 轮复核记录不是 JSON 对象" % no)
+            continue
+        # reviewer
+        rev = r.get("reviewer")
+        if not isinstance(rev, dict):
+            _add(errs, "", "第 %d 轮复核记录缺少 reviewer 对象（type + name 或 session_id）" % no)
+            rev = {}
+        rtype = rev.get("type")
+        if not isinstance(rtype, str) or not rtype.strip():
+            _add(errs, "", "第 %d 轮复核记录缺少 reviewer.type（如 subagent / session）" % no)
+        rname = str(rev.get("name") or "").strip()
+        rsess = str(rev.get("session_id") or "").strip()
+        if not rname and not rsess:
+            _add(errs, "", "第 %d 轮复核记录缺少 reviewer.name 或 reviewer.session_id（必须可识别到具体复核者）" % no)
+        # implementer
+        impl = str(r.get("implementer") or "").strip()
+        if not impl:
+            _add(errs, "", "第 %d 轮复核记录缺少 implementer（实现者）" % no)
+        elif owner and norm(impl) != norm(owner):
+            _add(errs, "", "第 %d 轮复核记录 implementer=%s 与任务 Owner=%s 不一致" % (no, impl, owner))
+        # reviewer != implementer / owner
+        ids = set(x for x in (norm(owner), norm(impl)) if x)
+        if rname and norm(rname) in ids:
+            _add(errs, "复核必须由独立复核子 agent / 会话执行，不能由实现者本人复核自己", "第 %d 轮复核记录 reviewer=%s 与实现者相同" % (no, rname))
+        if rsess and norm(rsess) in ids:
+            _add(errs, "复核必须由独立复核子 agent / 会话执行，不能由实现者本人复核自己", "第 %d 轮复核记录 reviewer.session_id=%s 与实现者相同" % (no, rsess))
+        # verdict
+        verdict = r.get("verdict")
+        if verdict not in PASS_VERDICTS and verdict not in OTHER_VERDICTS:
+            _add(errs, "", "第 %d 轮复核记录 verdict 非法：%r（只允许 PASS / 需修改）" % (no, verdict))
+        # time
+        if not str(r.get("time") or "").strip():
+            _add(errs, "", "第 %d 轮复核记录缺少 time（复核时间）" % no)
+        # SHA fields
+        bases = {}
+        for key in ("baseline", "reviewed_sha", "final_sha"):
+            val = r.get(key)
+            c = commit_of(val)
+            if not c:
+                _add(errs, "", "第 %d 轮复核记录 %s 不是可解析的 commit SHA：%r" % (no, key, val))
+            bases[key] = c
+        if bases.get("reviewed_sha") and bases.get("baseline") and bases["reviewed_sha"] != bases["baseline"]:
+            _add(errs, "", "第 %d 轮复核记录 reviewed_sha 与 baseline 不一致（reviewer 必须读 baseline 冻结快照）" % no)
+        # checks
+        checks = r.get("checks")
+        if not isinstance(checks, list) or not checks:
+            _add(errs, "", "第 %d 轮复核记录缺少 checks（复核者独立重跑的命令与输出摘要）" % no)
+            checks = []
+        for j, ck in enumerate(checks):
+            if not isinstance(ck, dict):
+                _add(errs, "", "第 %d 轮 checks[%d] 不是对象（需 cmd/exit/summary）" % (no, j))
+                continue
+            if not str(ck.get("cmd") or ck.get("command") or "").strip():
+                _add(errs, "", "第 %d 轮 checks[%d] 缺少命令 cmd" % (no, j))
+            ex = ck.get("exit", ck.get("exit_code"))
+            if not isinstance(ex, (int, float)) or isinstance(ex, bool):
+                _add(errs, "", "第 %d 轮 checks[%d] 缺少数字 exit（退出码）" % (no, j))
+            elif verdict == "PASS" and ex != 0:
+                _add(errs, "", "第 %d 轮 verdict=PASS 但 checks[%d] exit=%s（复核命令必须通过）" % (no, j, ex))
+            if not str(ck.get("summary") or ck.get("output") or "").strip():
+                _add(errs, "", "第 %d 轮 checks[%d] 缺少输出摘要 summary/output" % (no, j))
+        # findings
+        findings = r.get("findings")
+        if findings is None:
+            findings = []
+        if not isinstance(findings, list):
+            _add(errs, "", "第 %d 轮复核记录 findings 必须是数组" % no)
+            findings = []
+        for j, fd in enumerate(findings):
+            if not isinstance(fd, dict):
+                _add(errs, "", "第 %d 轮 findings[%d] 不是对象（需 id/severity/status）" % (no, j))
+                continue
+            sev = str(fd.get("severity") or "").strip().lower()
+            if sev not in ("blocking", "nonblocking"):
+                _add(errs, "", "第 %d 轮 findings[%d] severity 非法：%r（blocking / nonblocking）" % (no, j, fd.get("severity")))
+            st = str(fd.get("status") or "").strip().lower()
+            if not st:
+                _add(errs, "", "第 %d 轮 findings[%d] 缺少 status（open / fixed / closed）" % (no, j))
+            if verdict == "PASS" and sev == "blocking" and st not in FIXED_STATUS:
+                _add(errs, "blocking finding 必须先修复并复审关闭；非阻塞项可在结论里记录", "第 %d 轮 verdict=PASS 但 blocking finding %s 未闭环（status=%s）" % (no, fd.get("id") or j, st or "?"))
+        # delta
+        if i > 0:
+            d = r.get("delta")
+            if not isinstance(d, dict):
+                _add(errs, "修复后必须做 old→new delta 复审：写 delta.from=上一轮基线、delta.to=本轮基线", "第 %d 轮复核缺少 delta（old→new SHA）复审记录" % no)
+            else:
+                df = commit_of(d.get("from"))
+                dt = commit_of(d.get("to"))
+                if not df or not dt:
+                    _add(errs, "", "第 %d 轮复核 delta.from/to 不是可解析的 commit SHA" % no)
+                if prev_base and df and df != prev_base:
+                    _add(errs, "delta.from 必须是上一轮 review 基线", "第 %d 轮复核 delta.from=%s 与上一轮基线 %s 不一致" % (no, str(d.get("from"))[:12], prev_base[:12]))
+                if bases.get("baseline") and dt and dt != bases["baseline"]:
+                    _add(errs, "delta.to 必须是本轮 review 基线", "第 %d 轮复核 delta.to=%s 与 baseline=%s 不一致" % (no, str(d.get("to"))[:12], str(r.get("baseline"))[:12]))
+        prev_base = bases.get("baseline") or prev_base
+
+    # 最新一轮必须 PASS
+    if records:
+        last = records[-1]
+        if isinstance(last, dict) and last.get("verdict") in OTHER_VERDICTS:
+            _add(errs, "按 findings 修复 → 重跑 awf verify → awf review-baseline 记新基线 → 做 old→new delta 复审并写 PASS 记录",
+                 "最新一轮复核 verdict=需修改，复核未闭环（修复后需要新的 delta PASS 记录）")
+        elif isinstance(last, dict) and last.get("verdict") not in PASS_VERDICTS:
+            _add(errs, "", "最新一轮复核 verdict 不是 PASS：%r" % last.get("verdict"))
+
+    if records and isinstance(records[-1], dict):
+        last = records[-1]
+        lb = commit_of(last.get("baseline"))
+        if not field_base:
+            _add(errs, "", "任务缺少 `评审基线` 字段（进入 review 前必须先 awf review-baseline <ID>）")
+        elif lb and field_base and commit_of(field_base) != lb:
+            _add(errs, "复核记录 baseline 必须等于任务 评审基线 字段（最新冻结快照）", "复核记录 baseline=%s 与任务 评审基线=%s 不一致" % (str(last.get("baseline"))[:12], field_base[:12]))
+        if lb:
+            if not is_ancestor(lb, "HEAD"):
+                _add(errs, "", "复核记录 baseline %s 不在当前 HEAD 历史中" % str(last.get("baseline"))[:12])
+            else:
+                bad = nonledger(changed_files(lb, "HEAD"))
+                if bad:
+                    _add(errs, "复核后又改了非账本文件：重跑 awf verify → awf review-baseline 新基线 → delta 复审",
+                         "复核基线之后仍有未复审的非账本改动：%s" % ", ".join(bad[:5]))
+            fin = commit_of(last.get("final_sha"))
+            if fin:
+                if not is_ancestor(lb, fin):
+                    _add(errs, "", "复核记录 final_sha %s 不是 baseline 的后继" % str(last.get("final_sha"))[:12])
+                else:
+                    bad = nonledger(changed_files(lb, fin))
+                    if bad:
+                        _add(errs, "", "复核记录 final_sha 相对 baseline 有未复审的非账本改动：%s" % ", ".join(bad[:5]))
+                if not is_ancestor(fin, "HEAD"):
+                    _add(errs, "", "复核记录 final_sha %s 不在当前 HEAD 历史中" % str(last.get("final_sha"))[:12])
+                else:
+                    bad = nonledger(changed_files(fin, "HEAD"))
+                    if bad:
+                        _add(errs, "", "final_sha 之后还有未复审的非账本改动：%s" % ", ".join(bad[:5]))
+    rec["ok"] = len(errs) == 0
+    return rec
+
+
+def task_files():
+    files = []
+    for t in ("dev", "debug", "docs"):
+        for b in ("current", "done"):
+            files += sorted(glob.glob(os.path.join(ROOT, "agent-workflow", "tasks", t, b, "*.md")))
+    return [f for f in files if os.path.basename(f) != "README.md"]
+
+
+def main():
+    _grc, _gout = _git("rev-parse", "--is-inside-work-tree")
+    if _grc != 0:
+        # 非 git 仓库没有 commit SHA 语义：复核证据门禁不适用（awf review-baseline 也需 git）
+        if AS_JSON:
+            print(json.dumps({"ok": True, "since": SINCE, "tasks": [], "skipped": "not a git repository"}, ensure_ascii=False))
+        elif DISPLAY:
+            print("（非 git 仓库：复核证据门禁不适用）")
+        return 0
+    files = [FILE] if FILE else task_files()
+    results = []
+    for f in files:
+        try:
+            r = evaluate(f)
+        except Exception as e:  # noqa
+            r = {"type": "?", "id": os.path.basename(f)[:-3], "file": f, "status": "?",
+                 "records": [], "ok": False,
+                 "errors": [{"msg": "复核证据校验异常：%s" % e, "hint": ""}]}
+        if r:
+            results.append(r)
+
+    if not DISPLAY:
+        results = [r for r in results if not r.get("legacy_skip")]
+
+    all_ok = all(r.get("ok") for r in results)
+    if AS_JSON:
+        print(json.dumps({"ok": all_ok, "since": SINCE, "tasks": results}, ensure_ascii=False))
+        return 0 if all_ok else 1
+
+    if DISPLAY:
+        if not results:
+            print("（没有状态=review 或 done 的任务）")
+            return 0
+        for r in results:
+            n = len(r.get("records") or [])
+            gate = "PASS" if r.get("ok") else "FAIL"
+            print("复核记录 · %s [%s] · 状态=%s · %d 轮 · 证据门禁 %s" % (r["id"], r["type"], r.get("status", "?"), n, gate))
+            if r.get("legacy_skip"):
+                print("  历史 done 任务（完成日期 < %s），无结构化复核记录，豁免" % SINCE)
+            for i, rec in enumerate(r.get("records") or []):
+                rev = rec.get("reviewer") or {}
+                ident = rev.get("name") or rev.get("session_id") or "?"
+                if rev.get("name") and rev.get("session_id"):
+                    ident += " / " + str(rev.get("session_id"))
+                print("  第 %d 轮 · %s · verdict=%s · reviewer=%s（%s）" % (
+                    i + 1, rec.get("time", "?"), rec.get("verdict", "?"), ident, rev.get("type", "?")))
+                print("      baseline=%s  reviewed=%s  final=%s" % (
+                    str(rec.get("baseline", ""))[:12], str(rec.get("reviewed_sha", ""))[:12], str(rec.get("final_sha", ""))[:12]))
+                d = rec.get("delta") or {}
+                if d:
+                    print("      delta: %s → %s" % (str(d.get("from", ""))[:12], str(d.get("to", ""))[:12]))
+                for ck in rec.get("checks") or []:
+                    print("      check: %s → exit=%s · %s" % (ck.get("cmd") or ck.get("command"), ck.get("exit", ck.get("exit_code")), ck.get("summary") or ck.get("output")))
+                for fd in rec.get("findings") or []:
+                    print("      finding %s · %s · %s · %s" % (fd.get("id", "?"), fd.get("severity", "?"), fd.get("status", "?"), fd.get("note") or fd.get("detail") or ""))
+            for e in r.get("errors") or []:
+                msg = e.get("msg") if isinstance(e, dict) else str(e)
+                hint = e.get("hint") if isinstance(e, dict) else ""
+                print("FAIL  %s [%s] %s" % (r["type"], r["id"], msg))
+                if hint:
+                    print("      → 修复：%s" % hint)
+        return 0 if all_ok else 1
+
+    for r in results:
+        if r.get("legacy_skip"):
+            continue
+        if r.get("ok"):
+            rec = (r.get("records") or [{}])[-1]
+            rev = rec.get("reviewer") or {}
+            ident = rev.get("name") or rev.get("session_id") or "?"
+            print("ok    %s [%s] 复核证据完整（%d 轮 · verdict=PASS · reviewer=%s · baseline=%s）" % (
+                r["type"], r["id"], len(r.get("records") or []), ident, str(rec.get("baseline", ""))[:12]))
+            continue
+        for e in r.get("errors") or []:
+            msg = e.get("msg") if isinstance(e, dict) else str(e)
+            hint = e.get("hint") if isinstance(e, dict) else ""
+            print("FAIL  %s [%s] %s" % (r["type"], r["id"], msg))
+            if hint:
+                print("      → 修复：%s" % hint)
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+AWF_REVIEW_PY
+}
+
+cmd_review_record() {
+  local id="" json=0 template=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      --template) template=1; shift ;;
+      -h|--help) review_record_usage; return 0 ;;
+      -*) die "未知参数：$1（awf review-record --help 看用法）" ;;
+      *) id="$1"; shift ;;
+    esac
+  done
+  if [ "$template" -eq 1 ]; then
+    cat <<'EOF'
+{
+  "reviewer": {"type": "subagent", "name": "reviewer-devNNN", "session_id": "..."},
+  "implementer": "lead",
+  "baseline": "<评审基线 SHA>",
+  "reviewed_sha": "<复核者读的 commit SHA（= baseline）>",
+  "final_sha": "<复核通过时 HEAD 的 SHA>",
+  "verdict": "PASS",
+  "time": "2026-12-26T08:30:00+08:00",
+  "checks": [
+    {"cmd": "awf check", "exit": 0, "summary": "exit 0，全部通过"},
+    {"cmd": "bash test/smoke.sh", "exit": 0, "summary": "通过 N 项，失败 0 项"}
+  ],
+  "findings": []
+}
+EOF
+    cat <<'EOF'
+
+把上面的 JSON 放进任务文件（第一轮）：
+  <!-- awf:review:begin -->
+  ```json
+  {...}
+  ```
+  <!-- awf:review:end -->
+
+说明：
+  - verdict 只允许 PASS / 需修改；PASS 轮里 severity=blocking 的 findings 必须 fixed/closed/resolved。
+  - checks 是复核者【独立重跑】的命令与输出摘要（exit 必须 0）；不能只写"已复核"。
+  - reviewer.name / session_id 必须能识别到具体复核者，且不得等于任务 Owner / implementer。
+  - 修复后做 old→new delta 复审：在下一块 JSON 里加 "delta": {"from": "<上一轮 baseline>", "to": "<本轮 baseline>"}。
+  - baseline 必须等于任务 `评审基线` 字段；final_sha 是复核通过时 HEAD。
+EOF
+    return 0
+  fi
+
+  local root f=""
+  root="$(find_root)" || die "当前目录不在 agent-workflow 项目中（找不到 agent-workflow/project.yaml）"
+  cd "$root"
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "awf review-record 需要 git 仓库"
+  if [ -n "$id" ]; then
+    local t b
+    for t in dev debug docs; do
+      for b in todo current done; do
+        [ -f "agent-workflow/tasks/$t/$b/$id.md" ] && f="agent-workflow/tasks/$t/$b/$id.md"
+      done
+    done
+    [ -n "$f" ] || die "未找到任务 ${id}（已查 tasks/{dev,debug,docs}/{todo,current,done}/$id.md）"
+  fi
+  if [ -n "$f" ]; then
+    if [ "$json" -eq 1 ]; then
+      review_evidence_py --json --file "$f" || return $?
+    else
+      review_evidence_py --display --file "$f" || return $?
+    fi
+  else
+    if [ "$json" -eq 1 ]; then
+      review_evidence_py --json || return $?
+    else
+      review_evidence_py --display || return $?
+    fi
+  fi
+}
+
 
 # ---------------------------------------------------------------- 评审冻结基线（DEV-264 评审冻结快照）
 
@@ -4049,7 +4538,7 @@ cmd_overview() {
   fi
   command -v python3 >/dev/null 2>&1 || die "awf overview 需要 python3"
   AWF_OV_JSON="$json" AWF_OV_PEER="$peer" AWF_OV_ROOT="$root" AWF_OV_NO_PEER="$no_peer" PYTHONIOENCODING=utf-8 python3 - <<'PY'
-import os, sys, json, subprocess, glob, datetime
+import os, sys, json, subprocess, glob, datetime, re
 from concurrent.futures import ThreadPoolExecutor
 
 root = os.environ["AWF_OV_ROOT"]
@@ -4094,11 +4583,30 @@ def parse_task(path):
                     nxt = sub.strip()
                     break
             break
+    ev = {}
+    _recs = []
+    for _m in re.finditer(r"<!--\s*awf:review:begin\s*-->(.*?)<!--\s*awf:review:end\s*-->", "\n".join(lines), re.S):
+        _body = _m.group(1).strip()
+        _fm = re.search(r"```(?:json)?\s*\n(.*?)\n```", _body, re.S)
+        try:
+            _o = json.loads(_fm.group(1) if _fm else _body)
+        except Exception:
+            _o = None
+        if isinstance(_o, dict):
+            _recs.append(_o)
+    if _recs:
+        _last = _recs[-1]
+        _rv = _last.get("reviewer") or {}
+        ev = {"rounds": len(_recs), "verdict": _last.get("verdict") or "",
+              "reviewer": _rv.get("name") or _rv.get("session_id") or "",
+              "reviewer_type": _rv.get("type") or "",
+              "baseline": _last.get("baseline") or "", "time": _last.get("time") or "",
+              "findings": len(_last.get("findings") or [])}
     return {
         "id": task_id, "type": typ, "status": fields.get("状态", ""),
         "priority": fields.get("优先级", ""), "owner": fields.get("Owner", ""),
         "updated": fields.get("最近更新", ""), "title": title, "next": nxt[:200],
-        "baseline": fields.get("评审基线", ""),
+        "baseline": fields.get("评审基线", ""), "review_evidence": ev,
     }
 
 
@@ -4259,12 +4767,28 @@ L.append("   %s" % data["generated_at"])
 L.append("")
 L.append("任务：current %d · review %d · blocked %d" % (len(tasks), len(data["tasks"]["review"]), len(data["tasks"]["blocked"])))
 for t in tasks:
-    L.append("  [%s] %s %s @%s %s" % (t["status"] or "?", t["id"], t["priority"], t["owner"] or "-", t["title"][:70]))
+    _line = "  [%s] %s %s @%s %s" % (t["status"] or "?", t["id"], t["priority"], t["owner"] or "-", t["title"][:70])
+    _ev = t.get("review_evidence") or {}
+    if _ev:
+        _line += " · 复核 %d 轮 %s %s" % (_ev.get("rounds", 0), _ev.get("verdict") or "?", _ev.get("reviewer") or "")
+    elif t["status"] == "review":
+        _line += " · ⚠ 无结构化复核记录"
+    L.append(_line)
 L.append("待老板拍板：%d" % len(data["tasks"]["decision_items"]))
 for t in data["tasks"]["decision_items"]:
     L.append("  [%s] %s %s" % (t["status"], t["id"], t["title"][:60]))
     if t["next"]:
         L.append("        → " + t["next"][:120])
+if data["tasks"]["review"]:
+    L.append("复核记录（状态=review）：")
+    for t in data["tasks"]["review"]:
+        _ev = t.get("review_evidence") or {}
+        if _ev:
+            L.append("  [review] %s · %d 轮 · verdict=%s · reviewer=%s（%s）· baseline=%s" % (
+                t["id"], _ev.get("rounds", 0), _ev.get("verdict") or "?", _ev.get("reviewer") or "?",
+                _ev.get("reviewer_type") or "?", str(_ev.get("baseline") or "")[:12]))
+        else:
+            L.append("  [review] %s · ⚠ 无结构化复核记录 → awf check 会 FAIL；awf review-record --template 看模板" % t["id"])
 L.append("")
 L.append("会话（awf-peer list）：")
 if list_err:
@@ -4327,6 +4851,7 @@ main() {
     skill-event) cmd_skill_event "$@" ;;
     verify)    cmd_verify "$@" ;;
     review-baseline) cmd_review_baseline "$@" ;;
+    review-record) cmd_review_record "$@" ;;
     merge)     cmd_merge "$@" ;;
     merge-lock) cmd_merge_lock "$@" ;;
     overview)  cmd_overview "$@" ;;
@@ -4342,7 +4867,7 @@ main() {
     upgrade)     cmd_upgrade "$@" ;;
     install-hooks) cmd_install_hooks "$@" ;;
     ""|-h|--help|help) usage ;;
-    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks / review-baseline / merge / merge-lock / overview）" ;;
+    *) die "未知命令：${cmd}（可用：init / bootstrap / check / status / log / route / skill-event / verify / inbox / validate / register / sync-projects / projects / find / gitignore / release-prep / upgrade / install-hooks / review-baseline / review-record / merge / merge-lock / overview）" ;;
   esac
 }
 

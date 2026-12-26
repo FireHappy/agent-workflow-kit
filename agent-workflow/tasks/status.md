@@ -8,12 +8,14 @@
 
 | 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
 |--------|--------|--------|------|-------|------|
-| dev | DEV-269 | P1 | active | lead | 强制复核证据门禁：结构化复核记录 + awf check/verify 门禁 + Manager 监督 |
+| dev | DEV-269 | P1 | review | lead | 强制复核证据门禁：结构化复核记录 + awf check/verify 门禁 + Manager 监督 |
 | docs | DOCS-007 | P1 | active | lead | 技能体系与工作流问题梳理（讨论稿 v0.2） |
 
 ## 等人拍板
 
-（无）
+| 工作流 | 任务ID | 优先级 | 状态 | Owner | 任务 |
+|--------|--------|--------|------|-------|------|
+| dev | DEV-269 | P1 | review | lead | 强制复核证据门禁：结构化复核记录 + awf check/verify 门禁 + Manager 监督 |
 
 ## 待处理
 
@@ -32,5 +34,5 @@
 | dev | DEV-262 | P1 | 并行 worktree 下任务号原子分配 + 重号校验门禁 | 2026-12-26 |
 | dev | DEV-263 | P1 | Worker 角色属性框架（Manager / Worker / Trigger Worker） | 2026-12-26 |
 
-*最后更新：2026-12-26 08:28*
+*最后更新：2026-12-26 08:44*
 <!-- awf:status:end -->

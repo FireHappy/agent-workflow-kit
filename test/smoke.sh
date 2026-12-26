@@ -1970,5 +1970,221 @@ fi
 assert_grep 'worker_role' "$PROJ/AGENTS.md" "DEV-263 init 生成入口含角色协议（当前项目）"
 assert_grep 'worker_role' "$PROJ/agent-workflow/README.md" "DEV-263 init 生成 README 含角色协议"
 
+
+# 40. DEV-269：强制复核证据门禁（结构化复核记录）
+if command -v git >/dev/null 2>&1; then
+  M269="$TMP/dev269proj"
+  "$SKILLS_BIN" init "$M269" --name "DEV-269 review" --no-register >/dev/null 2>&1
+  git -C "$M269" init -q >/dev/null 2>&1
+  M269_TASK="$M269/agent-workflow/tasks/dev/current/DEV-611.md"
+  cat > "$M269_TASK" <<'EOF'
+## [DEV-611] 复核证据门禁测试
+
+| 字段 | 内容 |
+|------|------|
+| 优先级 | P1 |
+| 状态 | review |
+| Owner | t9 |
+| 验证 | true |
+
+### 目标
+x
+
+### 下一步
+x
+
+### Verification
+- 2026-01-01 00:00 · PASS · exit=0 · 命令：true
+  - 摘要：（DEV-269 用例桩）
+EOF
+  ( cd "$M269" && "$SKILLS_BIN" status >/dev/null )
+  git -C "$M269" add -A >/dev/null 2>&1
+  git -C "$M269" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false commit -qm init >/dev/null 2>&1
+  M269_OLD="$( git -C "$M269" rev-parse HEAD )"
+  ( cd "$M269" && "$SKILLS_BIN" review-baseline DEV-611 >/dev/null 2>&1 ) || true
+  git -C "$M269" add -A >/dev/null 2>&1
+  git -C "$M269" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false commit -qm baseline >/dev/null 2>&1
+  M269_BASE="$( git -C "$M269" rev-parse HEAD )"
+  cp "$M269_TASK" "$TMP/dev269-base.md"
+
+  m269_append_block() {
+    { printf '\n<!-- awf:review:begin -->\n```json\n'; cat "$1"; printf '\n```\n<!-- awf:review:end -->\n'; } >> "$M269_TASK"
+  }
+  m269_commit() {
+    git -C "$M269" add -A >/dev/null 2>&1
+    git -C "$M269" -c user.name=awf -c user.email=awf@example.invalid -c commit.gpgsign=false commit -qm "$1" >/dev/null 2>&1 || true
+  }
+
+  # 40.1 缺结构化复核记录 → check FAIL
+  m269_check="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m269_check" | grep -q '缺少结构化复核记录' \
+    && ok "DEV-269 review 缺结构化复核记录被 check 拦截" \
+    || bad "DEV-269 review 缺结构化复核记录未被 check 拦截"
+
+  # 40.2 status=review 的 awf verify 也过证据门禁（非零 + 提示）
+  if ( cd "$M269" && "$SKILLS_BIN" verify DEV-611 >"$TMP/dev269-verify.out" 2>&1 ); then
+    bad "DEV-269 review 状态 verify 缺复核证据仍返回 0"
+  else
+    grep -q '复核证据门禁未通过' "$TMP/dev269-verify.out" \
+      && ok "DEV-269 review 状态 verify 缺复核证据非零退出并提示" \
+      || bad "DEV-269 review 状态 verify 缺复核证据未提示"
+  fi
+  cp "$TMP/dev269-base.md" "$M269_TASK"
+  m269_commit "reset fixture"
+
+  # 40.3 合法 PASS 复核记录 → check 通过
+  cat > "$TMP/dev269-pass.json" <<EOF
+{
+  "reviewer": {"type": "subagent", "name": "reviewer-dev611", "session_id": "sess-611"},
+  "implementer": "t9",
+  "baseline": "$M269_OLD",
+  "reviewed_sha": "$M269_OLD",
+  "final_sha": "$M269_BASE",
+  "verdict": "PASS",
+  "time": "2026-12-26T08:35:00+08:00",
+  "checks": [
+    {"cmd": "awf check", "exit": 0, "summary": "exit 0，全部通过"}
+  ],
+  "findings": []
+}
+EOF
+  m269_append_block "$TMP/dev269-pass.json"
+  m269_commit "valid review record"
+  m269_check="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$m269_check" | grep -q '复核证据完整' \
+    && ok "DEV-269 合法 PASS 结构化复核记录 check 通过" \
+    || bad "DEV-269 合法 PASS 结构化复核记录 check 未通过"
+
+  # 40.4 awf review-record --json / --display 可解析展示
+  m269_rr="$( cd "$M269" && "$SKILLS_BIN" review-record DEV-611 --json 2>&1 || true )"
+  if printf '%s' "$m269_rr" | grep -q '"verdict": "PASS"' \
+     && printf '%s' "$m269_rr" | grep -q '"ok": true'; then
+    ok "DEV-269 awf review-record --json 可解析并含门禁结果"
+  else
+    bad "DEV-269 awf review-record --json 输出不符：$m269_rr"
+  fi
+  m269_rrd="$( cd "$M269" && "$SKILLS_BIN" review-record DEV-611 2>&1 || true )"
+  printf '%s\n' "$m269_rrd" | grep -q '复核记录 · DEV-611' \
+    && printf '%s\n' "$m269_rrd" | grep -q 'verdict=PASS' \
+    && ok "DEV-269 awf review-record 文本展示复核记录" \
+    || bad "DEV-269 awf review-record 文本展示不符：$m269_rrd"
+
+  # 40.5 awf overview 展示复核结论（JSON + 文本）
+  m269_ov="$( cd "$M269" && "$SKILLS_BIN" overview --json --no-peer 2>&1 || true )"
+  if printf '%s' "$m269_ov" | grep -q '"review_evidence"' \
+     && printf '%s' "$m269_ov" | grep -q '"rounds": 1' \
+     && printf '%s' "$m269_ov" | grep -q 'reviewer-dev611'; then
+    ok "DEV-269 awf overview --json 含 review_evidence（rounds/verdict/reviewer）"
+  else
+    bad "DEV-269 awf overview --json 未含复核结论"
+  fi
+  m269_ovt="$( cd "$M269" && "$SKILLS_BIN" overview --no-peer 2>&1 || true )"
+  printf '%s\n' "$m269_ovt" | grep -q '复核 1 轮 PASS reviewer-dev611' \
+    && ok "DEV-269 awf overview 文本一行显示复核结论" \
+    || bad "DEV-269 awf overview 文本未显示复核结论"
+
+  # 40.6 各种非法复核记录 → 明确 FAIL
+  python3 - "$TMP/dev269-pass.json" "$TMP" "$M269_BASE" "$M269_OLD" <<'PY'
+import json, sys, os
+tpl = json.load(open(sys.argv[1], encoding='utf-8'))
+out, base, old = sys.argv[2], sys.argv[3], sys.argv[4]
+
+def w(name, obj):
+    with open(os.path.join(out, name), 'w', encoding='utf-8') as fh:
+        json.dump(obj, fh, ensure_ascii=False)
+
+a = json.loads(json.dumps(tpl)); a['reviewer']['name'] = 't9'; w('m269-bad-reviewer.json', a)
+b = json.loads(json.dumps(tpl)); b['verdict'] = '需修改'; w('m269-bad-verdict.json', b)
+c = json.loads(json.dumps(tpl)); c['findings'] = [{'id': 'F1', 'severity': 'blocking', 'status': 'open'}]; w('m269-bad-finding.json', c)
+d = json.loads(json.dumps(tpl)); d['checks'] = []; w('m269-bad-checks.json', d)
+e = json.loads(json.dumps(tpl)); e['baseline'] = base; e['reviewed_sha'] = base; w('m269-bad-baseline.json', e)
+f = json.loads(json.dumps(tpl)); f['reviewer'] = {'type': 'subagent'}; w('m269-bad-reviewerid.json', f)
+PY
+
+  m269_case() {
+    cp "$TMP/dev269-base.md" "$M269_TASK"
+    m269_append_block "$1"
+    m269_commit "review case $2"
+    M269_OUT="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+    if printf '%s\n' "$M269_OUT" | grep -q "$3"; then
+      ok "DEV-269 $2 → check FAIL"
+    else
+      bad "DEV-269 $2 未 FAIL（grep $3）"
+    fi
+  }
+  m269_case "$TMP/m269-bad-reviewer.json" "reviewer==implementer" '与实现者相同'
+  m269_case "$TMP/m269-bad-verdict.json" "verdict=需修改 未闭环" '复核未闭环'
+  m269_case "$TMP/m269-bad-finding.json" "blocking finding 未闭环" 'blocking finding F1 未闭环'
+  m269_case "$TMP/m269-bad-checks.json" "缺 checks（无独立重跑证据）" '缺少 checks'
+  m269_case "$TMP/m269-bad-baseline.json" "baseline 与评审基线不一致" '与任务 评审基线'
+  m269_case "$TMP/m269-bad-reviewerid.json" "reviewer 缺可识别标识" 'reviewer.name 或 reviewer.session_id'
+
+  # 40.7 多轮修复后缺 old→new delta 复审 → FAIL
+  cp "$TMP/dev269-base.md" "$M269_TASK"
+  m269_append_block "$TMP/dev269-pass.json"
+  sed 's/reviewer-dev611/reviewer-dev611-r2/' "$TMP/dev269-pass.json" > "$TMP/m269-pass-r2.json"
+  m269_append_block "$TMP/m269-pass-r2.json"
+  m269_commit "two rounds without delta"
+  M269_OUT="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$M269_OUT" | grep -q '缺少 delta' \
+    && ok "DEV-269 多轮修复后缺 delta 复审 → check FAIL" \
+    || bad "DEV-269 多轮修复后缺 delta 复审未 FAIL"
+
+  # 40.8 JSON 非法 → FAIL
+  cp "$TMP/dev269-base.md" "$M269_TASK"
+  printf '\n<!-- awf:review:begin -->\n```json\n{not json\n```\n<!-- awf:review:end -->\n' >> "$M269_TASK"
+  m269_commit "bad json"
+  M269_OUT="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$M269_OUT" | grep -q '复核记录 JSON 解析失败' \
+    && ok "DEV-269 复核记录 JSON 非法 → check FAIL" \
+    || bad "DEV-269 复核记录 JSON 非法未 FAIL"
+
+  # 40.9 done 门禁：完成日期 >= SINCE 的 done 任务也必须有结构化复核记录
+  cp "$TMP/dev269-base.md" "$M269_TASK"
+  m269_append_block "$TMP/dev269-pass.json"
+  m269_commit "restore valid review record"
+  M269_DONE="$M269/agent-workflow/tasks/dev/done/DEV-612.md"
+  cat > "$M269_DONE" <<EOF
+## [DEV-612] done 复核证据门禁测试
+
+| 字段 | 内容 |
+|------|------|
+| 优先级 | P1 |
+| 状态 | done |
+| Owner | t9 |
+| 完成日期 | 2026-12-28 |
+| 评审基线 | $M269_BASE |
+EOF
+  ( cd "$M269" && "$SKILLS_BIN" status >/dev/null 2>&1 ) || true
+  m269_commit "done fixture"
+  M269_OUT="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  printf '%s\n' "$M269_OUT" | grep -q 'DEV-612.*缺少结构化复核记录' \
+    && ok "DEV-269 生效日后的 done 任务缺复核记录 → check FAIL" \
+    || bad "DEV-269 done 任务缺复核记录未 FAIL"
+
+  M269_DHEAD="$( git -C "$M269" rev-parse HEAD )"
+  cat > "$TMP/dev269-done.json" <<EOF
+{
+  "reviewer": {"type": "subagent", "name": "reviewer-dev612", "session_id": "sess-612"},
+  "implementer": "t9",
+  "baseline": "$M269_BASE",
+  "reviewed_sha": "$M269_BASE",
+  "final_sha": "$M269_DHEAD",
+  "verdict": "PASS",
+  "time": "2026-12-28T10:00:00+08:00",
+  "checks": [{"cmd": "awf check", "exit": 0, "summary": "exit 0"}],
+  "findings": []
+}
+EOF
+  { printf '\n<!-- awf:review:begin -->\n```json\n'; cat "$TMP/dev269-done.json"; printf '\n```\n<!-- awf:review:end -->\n'; } >> "$M269_DONE"
+  m269_commit "done valid record"
+  M269_OUT="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  if printf '%s\n' "$M269_OUT" | grep -q '复核证据完整' && ! printf '%s\n' "$M269_OUT" | grep -q '^FAIL'; then
+    ok "DEV-269 done 任务带合法复核记录 check 通过"
+  else
+    bad "DEV-269 done 任务带合法复核记录 check 未通过：$(printf '%s\n' "$M269_OUT" | grep '^FAIL' | head -3)"
+  fi
+fi
+
 printf '\n通过 %d 项，失败 %d 项\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
