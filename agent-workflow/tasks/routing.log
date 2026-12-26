@@ -28,3 +28,4 @@
 2026-12-26 06:27 | mode=full | task_id=DEV-265 | skill=dev | reason=修改 4 个技能 + workflow-contract + 模板/文档的复核者规则，需全量验证 | outcome=进入 current
 2026-12-26 06:36 | mode=full | task_id=DEV-266 | skill=dev | reason=awf-peer wait timeout 与任务终态混淆，需修复状态语义、兼容旧 JSON、测试和文档 | outcome=在独立 worktree 实现并验证后合入 dev
 2026-12-26 07:25 | mode=full | task_id=DEV-267 | skill=dev | reason=回执/通知降噪聚合：改 awf-peer inbox/ack + 技能/契约/模板 + peer 测试，需全量验证与独立复核 | outcome=进入 current，实现中
+2026-12-26 08:28 | mode=full | task_id=DEV-269 | skill=dev | reason=复核证据机器可读 + awf check/verify 门禁 + 技能/模板 + 测试 | outcome=full
