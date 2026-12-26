@@ -3295,3 +3295,67 @@ test('DEV-267 --needs-decision 报告任务归 needs_decision，完成后仍保�
     rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
 })
+
+test('DEV-267 wait_timeout 进 Manager 收件箱并可 ack（DEV-266 running + wait_timeout，R1）', async () => {
+  const fixture = await makeFixture()
+  try {
+    const env = {
+      ...fixture.env,
+      AWF_PEER_CALLER: 'opencode', OPENCODE_SESSION_ID: 'ses_caller',
+      AWF_PEER_LATE_WATCH_TIMEOUT: '0',
+      FAKE_OC_RUN_DELAY: '5',
+    }
+    const timedOut = await runPeer(
+      ['send', 'opencode:ses_test', 'wait timeout inbox task', '--project', fixture.project,
+        '--wait', '--timeout', '1', '--json'],
+      env, fixture.project,
+    )
+    assert.equal(timedOut.code, 2, timedOut.stderr)
+    const task = JSON.parse(timedOut.stdout)
+    assert.equal(task.status, 'running')
+    assert.ok(task.wait_timeout, '等待超时应保留 running + wait_timeout')
+
+    const inbox = JSON.parse((await runPeer(['inbox', '--json'], env, fixture.project)).stdout)
+    const item = inbox.items.find((entry) => entry.task_id === task.task_id)
+    assert.ok(item, 'running + wait_timeout 必须进收件箱 timeout 桶')
+    assert.equal(item.class, 'timeout')
+    assert.equal(item.status, 'wait_timeout')
+
+    const ack = await runPeer(['inbox', '--ack', task.task_id], env, fixture.project)
+    assert.equal(ack.code, 0, ack.stderr)
+    const store = JSON.parse(readFileSync(join(env.AWF_PEER_HOME, 'inbox-ack.json'), 'utf8'))
+    assert.equal(store[task.task_id].status, 'wait_timeout')
+    const after = JSON.parse((await runPeer(['inbox', '--json'], env, fixture.project)).stdout)
+    assert.ok(!after.items.some((entry) => entry.task_id === task.task_id))
+
+    // ack 后同一 wait_timeout 再次等待超时不得重复回传（ack-skip 要命中 wait_timeout）
+    const path = join(env.AWF_PEER_HOME, 'tasks', task.task_id + '.json')
+    const current = JSON.parse(readFileSync(path, 'utf8'))
+    current.reply.sent_statuses = []
+    writeFileSync(path, JSON.stringify(current))
+    const again = await runPeer(['wait', task.task_id, '--timeout', '1', '--json'], env, fixture.project)
+    assert.equal(again.code, 2, again.stderr)
+    assert.equal(JSON.parse(again.stdout).reply.acked_skip, 'wait_timeout')
+    assert.equal(opencodeCallbacks(fixture).length, 1, 'ack 后同一 wait_timeout 不得重复回传')
+
+    // 之后真正完成：ack 只挡同状态，done 仍要作为 final_receipt 出现在收件箱
+    let view = null
+    for (let i = 0; i < 80; i += 1) {
+      const viewed = await runPeer(['status', task.task_id, '--json'], env, fixture.project)
+      assert.equal(viewed.code, 0, viewed.stderr)
+      view = JSON.parse(viewed.stdout)
+      if (view.status === 'done') break
+      await sleep(100)
+    }
+    assert.equal(view.status, 'done')
+    assert.equal(opencodeCallbacks(fixture).length, 2)
+    const finalInbox = JSON.parse((await runPeer(['inbox', '--json'], env, fixture.project)).stdout)
+    const finalItem = finalInbox.items.find((entry) => entry.task_id === task.task_id)
+    assert.ok(finalItem, 'done 后应重新以 final_receipt 出现')
+    assert.equal(finalItem.class, 'final_receipt')
+    assert.equal(finalItem.status, 'done')
+  } finally {
+    fixture.dshServer.close()
+    rmSync(fixture.base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  }
+})

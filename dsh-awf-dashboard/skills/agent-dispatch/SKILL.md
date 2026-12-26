@@ -292,7 +292,7 @@ awf-peer status <id> --json    # 单个任务最新状态 + result
 awf inbox                       # 账本 gate（review/verify/handoff/blocked 待拍板）
 ```
 
-- **收件箱只收四类可行动项**：`final_receipt`（done 最终完成回执）、`failure`（error）、`timeout`（timeout / wait_timeout）、`needs_decision`（`blocked`，或 `awf-peer send --report --needs-decision "…[阻塞]…"` 显式写 `needs_decision:true`——完成后仍留到 `--ack`）。`running / starting / cancelled / superseded / expired` 等普通或被取代状态不进收件箱。
+- **收件箱只收四类可行动项**：`final_receipt`（done 最终完成回执）、`failure`（error）、`timeout`（`wait_timeout`，含 DEV-266 的 `running + wait_timeout` 等待超时）、`needs_decision`（`blocked`，或 `awf-peer send --report --needs-decision "…[阻塞]…"` 显式写 `needs_decision:true`——完成后仍留到 `--ack`）。`running`（无 `wait_timeout`）/ `starting` / `cancelled` / `superseded` / `expired` 等普通或被取代状态不进收件箱。
 - **`--ack` 只对可行动项生效**：对 `running` 等不在收件箱的 task 执行 `--ack` 会报错（exit 1），不静默记已读；ack 落的是当时快照的 status。
 - **去重**：同任务同状态只出现一次；`--ack` 后默认隐藏，且 `deliver_reply` 跳过同状态自动回传（`reply.acked_skip`）；**已读 / 已处理 / 被取代 / 过期消息不再重复投递**。wait 超时只由 `wait` 提示一次（DEV-266 `wait_timeout`），late completion 合并进 `result` 只补发一次最终回执。
 - **聚合**：`--digest` 按项目分组、组内按四类汇总数量（同类回执 / 进展 / 超时 / 重试合并）；周期性向 Manager 汇报就用它，不要逐条转发回执。

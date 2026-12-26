@@ -4757,9 +4757,23 @@ def inbox_ack_lock():
             os.close(fd)
 
 
+def inbox_state(task: dict) -> Optional[str]:
+    """收件箱 / ack 使用的有效状态。
+
+    DEV-266 的 wait 超时不改真实状态：task 仍是 running，只在 wait_timeout 记录等待超时。
+    收件箱和 deliver_reply 的 ack-skip 都以 wait_timeout 为状态键，不能再读裸 task["status"]。
+    """
+    status = str(task.get("status") or "")
+    if status in ("timeout", "wait_timeout"):
+        return "wait_timeout"
+    if status == "running" and task.get("wait_timeout"):
+        return "wait_timeout"
+    return status
+
+
 def inbox_class(task: dict) -> Optional[str]:
     """只把「可行动项」分出来；运行中/已取消/被取代/过期不进收件箱（走 overview / task JSON 拉）。"""
-    status = str(task.get("status") or "")
+    status = inbox_state(task) or ""
     if status in ("cancelled", "superseded", "expired"):
         return None  # 作废/被取代/过期的任务即使标过 needs_decision 也不再打扰
     if task.get("needs_decision"):
@@ -4769,7 +4783,7 @@ def inbox_class(task: dict) -> Optional[str]:
         return "final_receipt"
     if status == "error":
         return "failure"
-    if status in ("timeout", "wait_timeout"):
+    if status == "wait_timeout":
         return "timeout"
     if status == "blocked" or task.get("needs_decision") or task.get("blocked"):
         return "needs_decision"
@@ -4784,7 +4798,7 @@ def inbox_acked(task: dict, store: Optional[dict] = None, status: Optional[str] 
     """
     ack = store if isinstance(store, dict) else load_inbox_ack()
     entry = ack.get(str(task.get("task_id") or ""))
-    want = status if status is not None else task.get("status")
+    want = status if status is not None else inbox_state(task)
     return isinstance(entry, dict) and entry.get("status") == want
 
 
@@ -4794,7 +4808,7 @@ def inbox_item(task: dict) -> dict:
     return {
         "task_id": task.get("task_id"),
         "class": inbox_class(task),
-        "status": task.get("status"),
+        "status": inbox_state(task),
         "ticket": task.get("ticket") or receipt.get("target_task_id") or "",
         "project": task.get("project") or "",
         "client": task.get("client"),
@@ -4868,7 +4882,7 @@ def cmd_inbox(args) -> int:
                 raise PeerError(
                     "任务 %s 当前状态 %s 不在收件箱（不是可行动项），无需 ack"
                     % (task_id, task.get("status")))
-            targets[task_id] = task.get("status")
+            targets[task_id] = inbox_state(task)
         with inbox_ack_lock():
             store = load_inbox_ack()
             for task_id, status in targets.items():

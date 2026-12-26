@@ -34,5 +34,5 @@
 | dev | DEV-262 | P1 | 并行 worktree 下任务号原子分配 + 重号校验门禁 | 2026-12-26 |
 | dev | DEV-263 | P1 | Worker 角色属性框架（Manager / Worker / Trigger Worker） | 2026-12-26 |
 
-*最后更新：2026-12-26 07:58*
+*最后更新：2026-12-26 08:11*
 <!-- awf:status:end -->
