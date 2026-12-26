@@ -3593,8 +3593,9 @@ def parse_blocks(text):
             errs.append("复核记录 JSON 不是对象")
             continue
         docs.append(obj)
-    if "awf:review:begin" in text and not docs and not errs:
-        errs.append("复核记录区块为空或不是合法 JSON")
+    if re.search(r"<!--\s*awf:review:begin\s*-->", text) and not docs and not errs:
+        # 只认真实注释标记：正文里提到 awf:review:begin 字样不算复核块（DEV-269 自测误报）
+        errs.append("复核记录区块未闭合或为空：需要 <!-- awf:review:begin --> … <!-- awf:review:end --> 之间的合法 JSON")
     return docs, errs
 
 

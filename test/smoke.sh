@@ -2021,6 +2021,18 @@ EOF
     && ok "DEV-269 review 缺结构化复核记录被 check 拦截" \
     || bad "DEV-269 review 缺结构化复核记录未被 check 拦截"
 
+  # 40.1b 正文只是提到 awf:review:begin 字样（不是真正的 <!-- --> 块）→ 仍按「缺少结构化复核记录」拦截（DEV-269 自测误报回归）
+  printf '\n先看说明：在 <!-- 缺失 --> 的示例里提到 awf:review:begin / awf:review:end 字样不算复核块。\n' >> "$M269_TASK"
+  m269_prose="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
+  if printf '%s\n' "$m269_prose" | grep -q '缺少结构化复核记录' \
+     && ! printf '%s\n' "$m269_prose" | grep -q '区块为空或不是合法 JSON'; then
+    ok "DEV-269 正文提到 awf:review:begin 字样不被误判为复核块"
+  else
+    bad "DEV-269 正文提到 awf:review:begin 字样被误判：$(printf '%s\n' "$m269_prose" | grep -E '复核记录(区块|JSON)' | head -2)"
+  fi
+  cp "$TMP/dev269-base.md" "$M269_TASK"
+  m269_commit "reset prose fixture"
+
   # 40.2 status=review 的 awf verify 也过证据门禁（非零 + 提示）
   if ( cd "$M269" && "$SKILLS_BIN" verify DEV-611 >"$TMP/dev269-verify.out" 2>&1 ); then
     bad "DEV-269 review 状态 verify 缺复核证据仍返回 0"
