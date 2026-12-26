@@ -2022,7 +2022,7 @@ EOF
     || bad "DEV-269 review 缺结构化复核记录未被 check 拦截"
 
   # 40.1b 正文只是提到 awf:review:begin 字样（不是真正的 <!-- --> 块）→ 仍按「缺少结构化复核记录」拦截（DEV-269 自测误报回归）
-  printf '\n先看说明：在 <!-- 缺失 --> 的示例里提到 awf:review:begin / awf:review:end 字样不算复核块。\n' >> "$M269_TASK"
+  printf '\n正文示例：行内反引号里的 `<!-- awf:review:begin -->` 与 `<!-- awf:review:end -->` 字样只是提到，不算真正的复核块。\n' >> "$M269_TASK"
   m269_prose="$( cd "$M269" && "$SKILLS_BIN" check 2>&1 || true )"
   if printf '%s\n' "$m269_prose" | grep -q '缺少结构化复核记录' \
      && ! printf '%s\n' "$m269_prose" | grep -q '区块为空或不是合法 JSON'; then
